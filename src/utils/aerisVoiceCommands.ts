@@ -15,7 +15,18 @@ export type AerisCommandType =
   | "stop"
   | "reset";
 
-export type AppVoiceCommandType = "hey_aether" | "hey_aeris";
+export type AppVoiceCommandType =
+  | "hey_aether"
+  | "hey_aeris"
+  | "switch_hologram"
+  | "switch_core"
+  | "switch_search"
+  | "start_voice_chat"
+  | "reply_text_only"
+  | "reply_speak"
+  | "pause_conversation"
+  | "resume_conversation"
+  | "interrupt_speech";
 
 export type ParsedVoiceCommand =
   | { kind: "spatial"; command: AerisCommandType }
@@ -113,6 +124,65 @@ export function classifyVoiceCommand(rawText: string): ParsedVoiceCommand | null
   }
   if (/^(hey|hi|hello|yo)\s+aeris[!.\s]*$/i.test(lower) || /\bwake aeris\b/.test(lower)) {
     return { kind: "app", command: "hey_aeris" };
+  }
+
+  // Natural Unified Interface & Communication Mode Commands (English + Hindi + Hinglish)
+  if (
+    /\b(hologram\s+(se|par|pe|mein|mode)|switch to hologram|open hologram|talk (?:in|with|on) hologram|aeris hologram)\b/.test(
+      lower
+    ) ||
+    /होलोग्राम\s*(?:से|पर|में|खोलो)/.test(clean)
+  ) {
+    return { kind: "app", command: "switch_hologram" };
+  }
+  if (
+    /\b(core\s+(se|par|pe|mein|orb|mode)|switch to core|open core|aether core|talk (?:with|to) core)\b/.test(
+      lower
+    ) ||
+    /कोर\s*(?:से|पर|में|खोलो)/.test(clean)
+  ) {
+    return { kind: "app", command: "switch_core" };
+  }
+  if (
+    /\b(search\s*bar\s*(par|pe|se|mein|switch|open)|switch to (?:search|chat|chatbot)|open (?:search bar|chatbot|chat)|chatbot\s*(par|mein|khole))\b/.test(
+      lower
+    ) ||
+    /(?:सर्च\s*बार|चैटबॉट)\s*(?:पर|में|खोलो)/.test(clean)
+  ) {
+    return { kind: "app", command: "switch_search" };
+  }
+  if (
+    /\b(voice\s+(?:conversation|chat|mode)\s*(?:start|on|shuru)|start voice\s*(?:conversation|chat)|voice only mode)\b/.test(
+      lower
+    ) ||
+    /वॉइस\s*(?:मोड|बात|कन्वर्सेशन)\s*(?:शुरू|ऑन)/.test(clean)
+  ) {
+    return { kind: "app", command: "start_voice_chat" };
+  }
+  if (
+    /\b(text\s+(?:mein|me|only)\s+(?:jawab|reply|batao|likho)|reply in text|text only mode|mute voice|chup raho)\b/.test(
+      lower
+    ) ||
+    /टेक्स्ट\s*में\s*जवाब/.test(clean)
+  ) {
+    return { kind: "app", command: "reply_text_only" };
+  }
+  if (
+    /\b(bolkar\s+(?:jawab|reply|batao)|speak\s+(?:your|the)?\s*repl|voice\s+response\s+on|auto\s*speak)\b/.test(
+      lower
+    ) ||
+    /बोलकर\s*जवाब/.test(clean)
+  ) {
+    return { kind: "app", command: "reply_speak" };
+  }
+  if (/\b(pause\s+conversation|conversation\s+pause|baat\s+roko)\b/.test(lower)) {
+    return { kind: "app", command: "pause_conversation" };
+  }
+  if (/\b(resume\s+conversation|continue\s+conversation|baat\s+shuru)\b/.test(lower)) {
+    return { kind: "app", command: "resume_conversation" };
+  }
+  if (/\b(stop\s+speaking|quiet|be\s+quiet|bas\s+karo|ruko\s+mat\s+bolo)\b/.test(lower)) {
+    return { kind: "app", command: "interrupt_speech" };
   }
 
   const spatial = parseAerisVoiceCommand(clean);

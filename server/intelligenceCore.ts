@@ -21,8 +21,20 @@ import {
   VOICE_IDENTITIES,
   type VoiceIdentityId,
 } from "./voiceEngine.ts";
-import { performLiveWebSearch, type WebSearchResult } from "./webSearch.ts";
+import {
+  isComparisonOrRecommendationQuery,
+  isFreshSearchRequested,
+  performLiveWebSearch,
+  readPublicWebpage,
+  scoreSourceReliability,
+  type WebSearchResult,
+} from "./webSearch.ts";
 import { buildKnowledgeContextForPrompt } from "./universalLearning.ts";
+import {
+  analyzeHumanCommunication,
+  type ConversationTurnInput,
+  type HumanCommunicationAnalysis,
+} from "./communicationEngine.ts";
 
 export interface IntelligenceSubsystemsSnapshot {
   identityCore: boolean;
@@ -74,9 +86,14 @@ export const INTELLIGENCE_SUBSYSTEMS: IntelligenceSubsystemsSnapshot = {
   securityPermissionEngine: true,
 };
 
+import {
+  getLanguageDefinition,
+  type SupportedSpeechLocale,
+} from "./languageEngine.ts";
+
 export interface UserProfileContextInput {
   displayName?: string;
-  preferredLanguage?: "auto" | "en-IN" | "hi-IN" | "en-US";
+  preferredLanguage?: SupportedSpeechLocale;
   responseStyle?: "concise" | "balanced" | "detailed";
   personalityMode?: "companion" | "professional" | "mentor" | "technical" | "creative" | "calm";
   roleOrFocus?: string;
@@ -102,7 +119,7 @@ export interface OrchestratedPlan {
   enginesActivated: string[];
   autoDeepThinking: boolean;
   shouldSearchWeb: boolean;
-  detectedLanguage: "en-IN" | "hi-IN" | "en-US";
+  detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
   systemInstruction: string;
   selectedProvider: AiChatProviderId | "builtin";
   selectedModel: string;
@@ -112,6 +129,7 @@ export interface OrchestratedPlan {
   conflictNotes: string[];
   searchError?: string;
   reasoningMeta: ReasoningMetadata;
+  communicationAnalysis?: HumanCommunicationAnalysis;
 }
 
 export interface DiscoveredToolCapability {
@@ -159,6 +177,7 @@ export interface ExperimentVariantResult {
 
 export function classifyPromptCapabilities(params: {
   prompt: string;
+  history?: Array<{ role: string; content: string }>;
   deepThinkingRequested: boolean;
   webSearchRequested: boolean;
   hasAttachments: boolean;
@@ -179,6 +198,8 @@ export function classifyPromptCapabilities(params: {
   const lower = params.prompt.toLowerCase();
   const engines = [
     "AETHER CORE Identity",
+    "AETHER Language Engine",
+    "AETHER Conversation Engine",
     "Perception Core",
     "Reasoning Engine",
     "Self-Monitoring & Verification",
@@ -208,15 +229,32 @@ export function classifyPromptCapabilities(params: {
     /^(?:(?:what is|calculate|compute|solve|eval)\s+)?[0-9\s+\-*/().^%]+(?:\?+)?$/i.test(
       params.prompt.trim()
     ) && /[0-9]/.test(params.prompt);
+  const isIdentityOrCapability =
+    /\b(what is your name|what'?s your name|who are you|tumhara naam|aapka naam|what can you do|what all can you do|tum kya kar sakt|tum kay ka?m kar sakt)\b/i.test(
+      lower
+    ) || /(तुम क्या कर सकती हो|तुला काय करता येतं|तुम्हारा नाम)/.test(params.prompt);
+  const isConceptualOrAdvantages =
+    !isFreshSearchRequested(lower) &&
+    /\b(explain|what is|define|advantages|benefits|disadvantages)\b/i.test(lower) &&
+    !/\b(latest|recent|today'?s?|current|news|price|cost|weather|2025|2026|2027|vs|compare|best|top|recommend)\b/i.test(
+      lower
+    );
+
+  const hasExplicitUrl = /https?:\/\/[^\s]+/i.test(params.prompt);
   const isResearch =
     params.webSearchRequested &&
     !isPureArithmetic &&
-    (/\b(latest|recent|today|current|news|price|cost|best|top|compare|vs|versus|review|recommend|search|find|who is|what is|verify)\b/i.test(
+    !isIdentityOrCapability &&
+    !isConceptualOrAdvantages &&
+    (hasExplicitUrl ||
+      isFreshSearchRequested(lower) ||
+      isComparisonOrRecommendationQuery(lower) ||
+      /\b(latest|recent|today'?s?|current|news|price|cost|pricing|release|version|2025|2026|2027|weather|stock|score|search|find|look up|research|best|top|recommend|verify online|taaza|samachar|keemat)\b/i.test(
+        lower
+      )) &&
+    !/^(hi+|hello+|hey+|namaste|ok|thanks|thank you|hey bro|hey buddy|what's up|kaise ho|kya haal)[!.\s]*$/i.test(
       lower
-    ) ||
-      params.prompt.includes("?") ||
-      params.prompt.trim().split(/\s+/).length >= 5) &&
-    !/^(hi|hello|hey|namaste|ok|thanks|hey bro|hey buddy|what's up)[!.\s]*$/i.test(lower);
+    );
 
   const safetyEvaluation = evaluateActionSafety({
     action: "chat_prompt",
@@ -349,7 +387,7 @@ export function buildConfidenceAssessment(params: {
 }
 
 export function build10StepCognitiveCycle(params: {
-  detectedLanguage: "en-IN" | "hi-IN" | "en-US";
+  detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
   thinkingDepth: "minimal" | "balanced" | "deep";
   shouldSearchWeb: boolean;
   webResultsCount: number;
@@ -426,15 +464,25 @@ export async function orchestrateIntelligenceTurn(params: {
   forceOffline: boolean;
   voiceIdentity?: string;
   activeCompanion?: "aether" | "aeris";
+  history?: ConversationTurnInput[];
   signal?: AbortSignal;
 }): Promise<OrchestratedPlan> {
-  const detectedLanguage =
-    params.userProfile?.preferredLanguage && params.userProfile.preferredLanguage !== "auto"
-      ? params.userProfile.preferredLanguage
-      : detectLanguage(params.prompt, "auto");
+  const commAnalysis = analyzeHumanCommunication({
+    prompt: params.prompt,
+    history: params.history,
+    manualPreferredLocale: params.userProfile?.preferredLanguage,
+  });
+
+  const detectedLanguage: Exclude<SupportedSpeechLocale, "auto"> =
+    commAnalysis.switchDetection.requestedLanguage || commAnalysis.language !== "en"
+      ? (commAnalysis.speechLocale as Exclude<SupportedSpeechLocale, "auto">)
+      : params.userProfile?.preferredLanguage && params.userProfile.preferredLanguage !== "auto"
+      ? (params.userProfile.preferredLanguage as Exclude<SupportedSpeechLocale, "auto">)
+      : (commAnalysis.speechLocale as Exclude<SupportedSpeechLocale, "auto">) ||
+        detectLanguage(params.prompt, "auto");
 
   const classification = classifyPromptCapabilities({
-    prompt: params.prompt,
+    prompt: commAnalysis.normalizedPrompt,
     deepThinkingRequested: params.deepThinking,
     webSearchRequested: params.webSearch,
     hasAttachments: params.hasAttachments,
@@ -460,17 +508,61 @@ export async function orchestrateIntelligenceTurn(params: {
     forceOffline: params.forceOffline,
   });
 
-  const shouldSearchWeb = params.forceWebSearch || classification.needsWebResearch;
+  const shouldSearchWeb =
+    (params.forceWebSearch || classification.needsWebResearch) &&
+    !commAnalysis.isLanguageCoaching &&
+    !commAnalysis.isIdentityQuery &&
+    !commAnalysis.isCapabilitiesQuery &&
+    !commAnalysis.switchDetection.isSwitchOnly &&
+    !commAnalysis.switchDetection.isFluencyQuery &&
+    !commAnalysis.interfaceCommand?.isPureSwitchCommand &&
+    commAnalysis.intent !== "greeting" &&
+    commAnalysis.intent !== "capabilities_query" &&
+    commAnalysis.intent !== "casual_chat";
   let webResults: WebSearchResult[] = [];
   let conflictNotes: string[] = [];
   let searchError: string | undefined;
 
   if (shouldSearchWeb) {
-    const res = await performLiveWebSearch(params.prompt, params.signal);
-    webResults = res.results;
+    const bypassCache =
+      params.forceWebSearch || isFreshSearchRequested(commAnalysis.normalizedPrompt);
+    const searchQuery =
+      commAnalysis.isFollowUp && commAnalysis.resolvedTopic
+        ? `${commAnalysis.resolvedTopic} ${commAnalysis.normalizedPrompt}`.slice(0, 180)
+        : commAnalysis.normalizedPrompt;
+    const directUrlMatch = params.prompt.match(/https?:\/\/[^\s)]+/i);
+    const [res, directPage] = await Promise.all([
+      performLiveWebSearch(searchQuery, {
+        signal: params.signal,
+        bypassCache,
+        readTopPages: true,
+      }),
+      directUrlMatch
+        ? readPublicWebpage(directUrlMatch[0], params.signal)
+        : Promise.resolve(null),
+    ]);
+
+    webResults = [...res.results];
+    if (directPage?.ok && directPage.excerpt) {
+      const rel = scoreSourceReliability(directPage.url, "Web");
+      webResults.unshift({
+        title: directPage.title || directPage.url,
+        url: directPage.finalUrl || directPage.url,
+        snippet: directPage.keyFacts?.[0] || directPage.excerpt.slice(0, 220),
+        excerpt: directPage.excerpt,
+        keyFacts: directPage.keyFacts,
+        publishedAt: directPage.publishedAt ?? directPage.updatedAt,
+        source: "Web",
+        reliabilityScore: rel.score,
+        reliabilityTier: rel.tier,
+        reliabilityReason: rel.reason,
+      });
+    }
+
     conflictNotes = res.conflictNotes;
     if (webResults.length === 0 && res.errors.length > 0) {
-      searchError = "Live web search could not reach external search providers right now.";
+      searchError =
+        "Live web search could not reach external search providers right now.";
     }
   }
 
@@ -535,10 +627,11 @@ export async function orchestrateIntelligenceTurn(params: {
     "20-Engine Cognitive Suite: Causal Reasoning, Counterfactual Thinking, Multi-Perspective Synthesis, Knowledge Gap Detection, Decision History Tracking, Hypothesis Testing, Evidence Weighting, Root-Cause Analysis, Adversarial Self-Review, Predictive Scenario Simulation, Working Memory, Long-Term 10-Layer Memory, Planning & Decomposition, Safety Guardian, Tool Execution, Model Router, Web Research, Learning & Adaptation, Voice Intelligence, and Personalization.",
   ].join("\n");
 
+  const activeLangDef = getLanguageDefinition(commAnalysis.language);
   const langGuidance =
-    detectedLanguage === "hi-IN"
-      ? "Language Adaptation: Respond fluently in Hindi or everyday Hinglish matching the user's register naturally while keeping code identifiers and technical terms accurate."
-      : "Language Adaptation: Match the user's English naturally — and seamlessly understand or reply in Hindi / Hinglish whenever the user mixes languages.";
+    commAnalysis.language === "hinglish"
+      ? "Language Adaptation: Respond fluently in natural Hinglish matching the user's register while keeping code identifiers and technical terms accurate."
+      : `Language Adaptation: Respond naturally in ${activeLangDef.name} (${activeLangDef.nativeName}), switching immediately whenever the user requests another language and preserving context across switches.`;
 
   const styleGuidance =
     params.userProfile?.responseStyle === "concise"
@@ -560,7 +653,8 @@ export async function orchestrateIntelligenceTurn(params: {
 
   const systemParts = [
     unifiedIdentityBlock,
-    `Active Model & Tool Honesty: Currently routed through ${primaryCandidate ? `${primaryCandidate.providerName} using model ${primaryCandidate.model}` : "local built-in fallback"}. Available connected AI models: ${connectedProviderSummary}. Connected external plugins: ${connectedTools.length > 0 ? connectedTools.map((t) => t.name).join(", ") : "none"}. Never claim access to disconnected apps, never claim biological consciousness or model weight training, and never fabricate URLs or test outputs.`,
+    `Adaptive Communication & Teaching Intelligence:\n${commAnalysis.systemCommunicationDirective}`,
+    `Active Model & Tool Honesty: Currently routed through ${primaryCandidate ? `${primaryCandidate.providerName} using model ${primaryCandidate.model}` : `AETHER Independent Local Intelligence Core (Intent Model v${commAnalysis.modelVersion})`}. Available connected AI models: ${connectedProviderSummary}. Connected external plugins: ${connectedTools.length > 0 ? connectedTools.map((t) => t.name).join(", ") : "none"}. Never claim access to disconnected apps, never claim biological consciousness or GPU LLM weight training when running locally, and never fabricate URLs or test outputs.`,
     langGuidance,
     styleGuidance,
     reasoningDepthDirective,
@@ -588,7 +682,9 @@ export async function orchestrateIntelligenceTurn(params: {
   if (params.knowledgeContext.trim()) {
     systemParts.push(params.knowledgeContext.trim().slice(0, 8000));
   }
-  const universalKbContext = buildKnowledgeContextForPrompt(params.prompt);
+  const universalKbContext = buildKnowledgeContextForPrompt(
+    commAnalysis.resolvedTopic || commAnalysis.normalizedPrompt
+  );
   if (universalKbContext) {
     systemParts.push(universalKbContext.slice(0, 4000));
   }
@@ -604,6 +700,23 @@ export async function orchestrateIntelligenceTurn(params: {
   }
   if (conflictNotes.length > 0) {
     systemParts.push(`Research Source Notes:\n${conflictNotes.join("\n")}`);
+  }
+
+  if (shouldSearchWeb && webResults.length > 0) {
+    const isComparison = isComparisonOrRecommendationQuery(params.prompt);
+    systemParts.push(
+      [
+        "Web Research & Citation Grounding Rules:",
+        "- Ground factual, current, pricing, and technical claims directly in the retrieved live internet results (including extracted webpage facts and publication dates).",
+        "- Clearly surface published/updated dates when available, cite direct Markdown links `[Source Title](url)`, and flag conflicting or stale info.",
+        "- Never present an unverified claim as a confirmed fact.",
+        isComparison
+          ? "- Comparison & Best-Option Recommendation Mode: Compare relevant candidates across features, performance, pricing/free vs paid limits, reliability, security/privacy, compatibility, maintenance, open-source status, pros, and disadvantages. Only include Best Overall, Best Free, Best Performance, Best Value, or Best Alternative where they genuinely match the user's request — do not force irrelevant categories."
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    );
   }
 
   const binanceRec = getIntegrationRecord("binance");
@@ -642,6 +755,9 @@ export async function orchestrateIntelligenceTurn(params: {
   return {
     enginesActivated: [
       ...classification.engines,
+      "Human NLU & Context Engine",
+      "Adaptive Teaching Engine",
+      `Independent Intent Model v${commAnalysis.modelVersion}`,
       "Model Router Engine",
       "Learning & Adaptation Engine",
       ...(universalKbContext ? ["Universal Knowledge DB"] : []),
@@ -651,12 +767,13 @@ export async function orchestrateIntelligenceTurn(params: {
     detectedLanguage,
     systemInstruction: systemParts.join("\n\n"),
     selectedProvider: primaryCandidate?.provider ?? "builtin",
-    selectedModel,
+    selectedModel: primaryCandidate?.model ?? `aether-independent-v${commAnalysis.modelVersion}`,
     candidates: routing.candidates,
     lockedModelError: routing.lockedError,
     webResults,
     conflictNotes,
     searchError,
+    communicationAnalysis: commAnalysis,
     reasoningMeta: {
       layers: classification.layers,
       thinkingDepth: classification.thinkingDepth,

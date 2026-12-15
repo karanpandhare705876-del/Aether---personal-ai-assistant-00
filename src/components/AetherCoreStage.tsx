@@ -1,23 +1,45 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Boxes,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Database,
+  Loader2,
+  MessageSquare,
   Mic,
   MicOff,
-  MessageSquare,
+  Pause,
+  Play,
+  RotateCcw,
   Search,
+  Send,
   Sliders,
   Sparkles,
+  Square,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
   AetherActivityState,
+  AnimationQualityTier,
+  AnimationSettingsState,
+  ChatMessage,
   ChatbotWorkspaceTab,
+  CommunicationMode,
   CoreVisualMode,
+  HologramExpression,
+  InteractionSettingsState,
+  MicrophoneMode,
+  VoiceResponseMode,
   VoiceSettingsState,
 } from "../types/aether";
+import {
+  DEFAULT_ANIMATION_SETTINGS,
+  DEFAULT_INTERACTION_SETTINGS,
+} from "../utils/aether3dAnimation";
 import {
   AerisCommandType,
   AerisSpatialState,
@@ -35,6 +57,7 @@ import {
 import { performanceManager } from "../utils/performanceManager";
 import { voiceAudioController } from "../utils/voicePlayer";
 import { getActiveVoiceProfile } from "../utils/voiceProfiles";
+import { AetherCoreOrb3D } from "./AetherCoreOrb3D";
 import { AerisHologram3D } from "./AerisHologram3D";
 
 interface AetherCoreStageProps {
@@ -47,6 +70,7 @@ interface AetherCoreStageProps {
   onSettingsOpenChange?: (open: boolean) => void;
   activity: AetherActivityState;
   onActivityChange?: (state: AetherActivityState) => void;
+  expression?: HologramExpression;
   speechAmplitude?: number;
   onSpeechAmplitude?: (amp: number) => void;
   aerisState: AerisSpatialState;
@@ -55,9 +79,18 @@ interface AetherCoreStageProps {
   onAppVoiceCommand?: (command: AppVoiceCommandType, rawText: string) => void;
   voiceSettings?: VoiceSettingsState;
   onUpdateVoiceSettings?: (next: VoiceSettingsState) => void;
+  interactionSettings?: InteractionSettingsState;
+  onUpdateInteractionSettings?: (next: InteractionSettingsState) => void;
+  animationSettings?: AnimationSettingsState;
+  onUpdateAnimationSettings?: (next: AnimationSettingsState) => void;
+  activeMessages?: ChatMessage[];
+  isChatStreaming?: boolean;
   onQuickAsk?: (prompt: string) => Promise<string | null>;
+  onInterruptSpeech?: () => void;
+  onClearConversation?: () => void;
   muted?: boolean;
   onToggleMute?: () => void;
+  preferredLanguage?: string;
 }
 
 interface StageSpeechRec {
@@ -81,6 +114,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   onSettingsOpenChange,
   activity,
   onActivityChange,
+  expression = "normal",
   speechAmplitude = 0,
   onSpeechAmplitude,
   aerisState,
@@ -88,7 +122,16 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   onAppVoiceCommand,
   voiceSettings,
   onUpdateVoiceSettings,
+  interactionSettings = DEFAULT_INTERACTION_SETTINGS,
+  onUpdateInteractionSettings,
+  animationSettings = DEFAULT_ANIMATION_SETTINGS,
+  onUpdateAnimationSettings,
+  activeMessages = [],
+  isChatStreaming = false,
   onQuickAsk,
+  onInterruptSpeech,
+  onClearConversation,
+  preferredLanguage,
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hologramFileRef = useRef<HTMLInputElement | null>(null);
@@ -96,6 +139,9 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   const [webglError, setWebglError] = useState(false);
   const [coreImgFailed, setCoreImgFailed] = useState(false);
+  const [stageInput, setStageInput] = useState("");
+  const [stageSending, setStageSending] = useState(false);
+  const [replyCaptionOpen, setReplyCaptionOpen] = useState(true);
 
   const [customAerisModel, setCustomAerisModel] = useState<StoredAerisModel | null>(null);
   const [customAetherModel, setCustomAetherModel] = useState<StoredAerisModel | null>(null);
@@ -150,6 +196,16 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   const combinedAmplitude = Math.max(speechAmplitude, micAmp);
   const effectiveActivity: AetherActivityState =
     micActive && activity === "idle" ? "listening" : activity;
+
+  const latestSyncedReply = useMemo(() => {
+    const rev = [...activeMessages].reverse();
+    const lastAssistant = rev.find(
+      (m) => m.role === "assistant" && (m.content.trim().length > 0 || m.error)
+    );
+    return lastAssistant?.content.trim() || lastAssistant?.error || "";
+  }, [activeMessages]);
+
+  const syncedTurnCount = activeMessages.length;
 
   // Load persisted custom holograms (AERIS & AETHER) and custom Core visual from IndexedDB
   useEffect(() => {
@@ -230,7 +286,12 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
       const activeProf = voiceSettings
         ? voiceSettings.profiles[voiceSettings.activeVoice]
         : undefined;
-      rec.lang = activeProf?.language === "auto" || !activeProf?.language ? "en-IN" : activeProf.language;
+      rec.lang =
+        activeProf?.language && activeProf.language !== "auto"
+          ? activeProf.language
+          : preferredLanguage && preferredLanguage !== "auto"
+          ? preferredLanguage
+          : "en-IN";
 
       rec.onresult = (ev) => {
         if (!micActiveRef.current) return;
@@ -256,7 +317,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         if (!item?.isFinal) return;
 
         const classified = classifyVoiceCommand(spoken);
-        if (classified && spoken.split(/\s+/).length <= 6) {
+        if (classified && spoken.split(/\s+/).length <= 7) {
           if (classified.kind === "spatial") {
             onAerisVoiceCommand?.(classified.command);
             return;
@@ -267,33 +328,19 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           }
         }
 
-        if (onQuickAsk && voiceSettings && !quickAskInFlightRef.current) {
+        if (onQuickAsk && !quickAskInFlightRef.current) {
           quickAskInFlightRef.current = true;
           voiceAudioController.stop(false);
           onActivityChange?.("thinking");
           void onQuickAsk(spoken)
-            .then(async (answer) => {
-              if (!answer || !micActiveRef.current) {
-                onActivityChange?.(micActiveRef.current ? "listening" : "idle");
-                return;
-              }
-              lastSpokenTextRef.current = answer;
-              const profile = getActiveVoiceProfile(voiceSettings);
-              onActivityChange?.("speaking");
-              await voiceAudioController.play({
-                text: answer,
-                profile,
-                provider: voiceSettings.provider,
-                muted: false,
-                onAmplitude: (amp) => onSpeechAmplitude?.(amp),
-                onDone: () => {
-                  onSpeechAmplitude?.(0);
-                  onActivityChange?.(micActiveRef.current ? "listening" : "idle");
-                },
-              });
+            .then((answer) => {
+              if (answer) lastSpokenTextRef.current = answer;
             })
             .finally(() => {
               quickAskInFlightRef.current = false;
+              if (interactionSettings.micMode === "push_to_talk") {
+                stopStageMicrophone(false);
+              }
             });
         }
       };
@@ -319,6 +366,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   };
 
   const handleToggleMicrophone = async () => {
+    if (interactionSettings.micMode === "disabled") return;
     if (micActive) {
       stopStageMicrophone(true);
       return;
@@ -392,6 +440,31 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     }
   };
 
+  const handleStageTextSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = stageInput.trim();
+    if (!clean || !onQuickAsk || stageSending || isChatStreaming) return;
+
+    const classified = classifyVoiceCommand(clean);
+    if (classified?.kind === "spatial" && clean.split(/\s+/).length <= 6) {
+      setStageInput("");
+      onAerisVoiceCommand?.(classified.command);
+      return;
+    }
+
+    setStageInput("");
+    setStageSending(true);
+    setReplyCaptionOpen(true);
+    try {
+      const answer = await onQuickAsk(clean);
+      if (answer) {
+        lastSpokenTextRef.current = answer;
+      }
+    } finally {
+      setStageSending(false);
+    }
+  };
+
   // Fallback 2D Core canvas ONLY if WebGL context cannot be created
   useEffect(() => {
     if (!webglError) return;
@@ -458,7 +531,7 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
 
   const handleStagePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.closest("button, input, label")) return;
+    if (targetEl?.closest("button, input, label, form, [data-testid='unified-stage-bar']")) return;
 
     const pt = pointerTapRef.current;
     pt.pointerDown = true;
@@ -479,11 +552,19 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     const wasTapOnCoreStage =
       pt.pointerDown &&
       pt.travel < 8 &&
-      !targetEl?.closest("button, input, label");
+      !targetEl?.closest("button, input, label, form, [data-testid='unified-stage-bar']");
 
     pt.pointerDown = false;
 
-    // Preserve tap-to-open AERIS on first screen when tapping the AETHER Core
+    // Wake from sleeping if tapped, or tap Core to open AERIS Hologram
+    if (wasTapOnCoreStage && activity === "sleeping") {
+      onActivityChange?.("waking");
+      window.setTimeout(() => {
+        onActivityChange?.("idle");
+      }, 1100);
+      return;
+    }
+
     if (wasTapOnCoreStage && !isHologram) {
       onModeChange?.("hologram");
     }
@@ -589,18 +670,19 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         data-mode={mode}
         data-identity={isHologram ? "AERIS" : "AETHER"}
         data-activity={effectiveActivity}
+        data-expression={expression}
         onPointerDownCapture={handleStagePointerDownCapture}
         onPointerMoveCapture={handleStagePointerMoveCapture}
         onPointerUpCapture={handleStagePointerUpCapture}
         onPointerCancelCapture={() => {
           pointerTapRef.current.pointerDown = false;
         }}
-        className="relative flex h-full w-full items-center justify-center overflow-hidden select-none bg-[radial-gradient(circle_at_50%_48%,rgba(56,189,248,0.14)_0%,#02040a_58%,#000000_100%)]"
+        className="relative flex h-full w-full items-center justify-center overflow-hidden select-none bg-[radial-gradient(circle_at_50%_45%,rgba(56,189,248,0.14)_0%,#02040a_58%,#000000_100%)]"
       >
         {/* Soft ambient Core visual backdrop */}
         {!isHologram && !customCoreVisual && !coreImgFailed && (
           <div
-            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-30 transition-opacity duration-300"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-28 transition-opacity duration-300"
             style={{
               transform: `scale(${1 + combinedAmplitude * 0.08})`,
             }}
@@ -623,25 +705,45 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           </div>
         )}
 
-        {/* Real 3D WebGL Hologram + Core Stage */}
+        {/* Dedicated 3D AETHER Core Orb vs AERIS 3D Hologram */}
         {!webglError ? (
           <div className="relative z-20 h-full w-full">
-            <AerisHologram3D
-              variant={isHologram ? "aeris" : "aether"}
-              activity={effectiveActivity}
-              speechAmplitude={combinedAmplitude}
-              aerisState={aerisState}
-              autoOrbit={true}
-              resetSignal={0}
-              customModel={activeCustomModel}
-              customCoreVisual={customCoreVisual}
-              onModelStatusChange={(st) => {
-                setModelStatus(st);
-                if (st.error?.includes("WebGL renderer unavailable")) {
-                  setWebglError(true);
-                }
-              }}
-            />
+            {!isHologram && !activeCustomModel ? (
+              <AetherCoreOrb3D
+                activity={effectiveActivity}
+                speechAmplitude={combinedAmplitude}
+                aerisState={aerisState}
+                autoOrbit={true}
+                resetSignal={0}
+                customCoreVisual={customCoreVisual}
+                animationSettings={animationSettings}
+                onModelStatusChange={(st) => {
+                  setModelStatus(st);
+                  if (st.error?.includes("WebGL renderer unavailable")) {
+                    setWebglError(true);
+                  }
+                }}
+              />
+            ) : (
+              <AerisHologram3D
+                variant={isHologram ? "aeris" : "aether"}
+                activity={effectiveActivity}
+                expression={expression}
+                speechAmplitude={combinedAmplitude}
+                aerisState={aerisState}
+                autoOrbit={true}
+                resetSignal={0}
+                customModel={activeCustomModel}
+                customCoreVisual={customCoreVisual}
+                animationSettings={animationSettings}
+                onModelStatusChange={(st) => {
+                  setModelStatus(st);
+                  if (st.error?.includes("WebGL renderer unavailable")) {
+                    setWebglError(true);
+                  }
+                }}
+              />
+            )}
           </div>
         ) : (
           <canvas
@@ -650,24 +752,225 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           />
         )}
 
-        {(modelStatus.error || micActive) && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex flex-col items-center gap-1.5 px-4 text-center">
-            {modelStatus.error && (
-              <div className="pointer-events-auto rounded-lg border border-rose-500/40 bg-rose-950/85 px-3 py-1 text-[11px] text-rose-200">
-                {modelStatus.error}
+        {/* Unified Direct Conversation & Interface Bar (No backdrop-blur over WebGL) */}
+        <div
+          data-testid="unified-stage-bar"
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-xl px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-1 space-y-1.5"
+        >
+          {modelStatus.error && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/95 px-3 py-1 text-center text-[11px] text-rose-200">
+              {modelStatus.error}
+            </div>
+          )}
+
+          {latestSyncedReply && replyCaptionOpen && (
+            <div
+              data-testid="stage-latest-reply"
+              className="rounded-xl border border-sky-500/25 bg-[#060914]/92 px-3 py-2 text-xs text-neutral-100 shadow-lg"
+            >
+              <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] font-medium text-sky-300">
+                <span>
+                  {isHologram ? "AERIS" : "AETHER"} · {effectiveActivity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyCaptionOpen(false)}
+                  aria-label="Hide reply caption"
+                  className="text-neutral-400 hover:text-white cursor-pointer"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
               </div>
-            )}
-            {micActive && (
-              <span
-                data-testid="stage-mic-live-badge"
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300"
+              <p className="line-clamp-3 leading-relaxed text-neutral-200">
+                {latestSyncedReply}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-sky-500/25 bg-[#060914]/92 p-2 shadow-[0_8px_32px_rgba(0,0,0,0.75)] space-y-1.5">
+            {/* Top utility row: Interface Switch + Sync Status + Pause/Interrupt */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-1">
+              <div className="inline-flex items-center rounded-lg border border-neutral-800 bg-black p-0.5">
+                <button
+                  type="button"
+                  data-testid="stage-switch-core"
+                  onClick={() => onModeChange?.("core")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                    !isHologram
+                      ? "bg-sky-600 text-white"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Core Orb
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-switch-hologram"
+                  onClick={() => onModeChange?.("hologram")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                    isHologram
+                      ? "bg-sky-600 text-white"
+                      : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  Hologram
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-switch-search"
+                  onClick={() => onOpenChatbot?.()}
+                  className="rounded-md px-2 py-0.5 text-[11px] font-medium text-neutral-400 hover:text-white cursor-pointer transition-colors"
+                >
+                  Search Bar
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {latestSyncedReply && !replyCaptionOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setReplyCaptionOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-800 bg-black px-1.5 py-0.5 text-[10px] text-sky-300 hover:border-sky-500/40 cursor-pointer"
+                  >
+                    <ChevronUp className="h-3 w-3" />
+                    <span>Reply</span>
+                  </button>
+                )}
+
+                <span
+                  data-testid="stage-sync-count"
+                  className="rounded-md bg-black px-1.5 py-0.5 text-[10px] text-neutral-400"
+                >
+                  {syncedTurnCount} synced
+                </span>
+
+                {activity === "speaking" && onInterruptSpeech && (
+                  <button
+                    type="button"
+                    data-testid="stage-interrupt-btn"
+                    onClick={onInterruptSpeech}
+                    title="Interrupt speech"
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900 cursor-pointer"
+                  >
+                    <Square className="h-2.5 w-2.5" />
+                    <span>Stop</span>
+                  </button>
+                )}
+
+                {onUpdateInteractionSettings && (
+                  <button
+                    type="button"
+                    data-testid="stage-pause-btn"
+                    onClick={() =>
+                      onUpdateInteractionSettings({
+                        ...interactionSettings,
+                        paused: !interactionSettings.paused,
+                      })
+                    }
+                    title={interactionSettings.paused ? "Resume conversation" : "Pause conversation"}
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] cursor-pointer ${
+                      interactionSettings.paused
+                        ? "border-amber-500/50 bg-amber-950/70 text-amber-200"
+                        : "border-neutral-800 bg-black text-neutral-300 hover:text-white"
+                    }`}
+                  >
+                    {interactionSettings.paused ? (
+                      <>
+                        <Play className="h-2.5 w-2.5" />
+                        <span>Resume</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="h-2.5 w-2.5" />
+                        <span>Pause</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {voiceSettings && onUpdateVoiceSettings && (
+                  <button
+                    type="button"
+                    data-testid="stage-mute-toggle-btn"
+                    onClick={() => {
+                      const nextMuted = !voiceSettings.muted;
+                      if (nextMuted) voiceAudioController.stop(false);
+                      onUpdateVoiceSettings({ ...voiceSettings, muted: nextMuted });
+                    }}
+                    title={voiceSettings.muted ? "Unmute voice replies" : "Mute voice replies"}
+                    className="rounded-md border border-neutral-800 bg-black p-1 text-neutral-300 hover:text-white cursor-pointer"
+                  >
+                    {voiceSettings.muted ? (
+                      <VolumeX className="h-3 w-3 text-neutral-500" />
+                    ) : (
+                      <Volume2 className="h-3 w-3 text-sky-300" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Direct Text + Voice Input Form */}
+            <form
+              onSubmit={handleStageTextSubmit}
+              className="flex items-center gap-1.5"
+            >
+              <button
+                type="button"
+                data-testid="stage-mic-btn"
+                disabled={interactionSettings.micMode === "disabled"}
+                onClick={() => void handleToggleMicrophone()}
+                title={
+                  interactionSettings.micMode === "disabled"
+                    ? "Microphone disabled in settings"
+                    : micActive
+                    ? "Stop microphone"
+                    : "Start microphone"
+                }
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  micActive
+                    ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-200"
+                    : "border-neutral-800 bg-black text-neutral-300 hover:border-sky-400 hover:text-white"
+                }`}
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Character Mic ON</span>
-              </span>
-            )}
+                {micActive ? (
+                  <Mic className="h-4 w-4 animate-pulse" />
+                ) : (
+                  <MicOff className="h-4 w-4" />
+                )}
+              </button>
+
+              <input
+                type="text"
+                data-testid="stage-chat-input"
+                value={stageInput}
+                onChange={(e) => setStageInput(e.target.value)}
+                placeholder={
+                  interactionSettings.paused
+                    ? "Conversation paused — type to resume..."
+                    : isHologram
+                    ? "Talk or type with AERIS Hologram..."
+                    : "Ask AETHER Core directly..."
+                }
+                className="min-w-0 flex-1 rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                data-testid="stage-chat-send"
+                disabled={!stageInput.trim() || stageSending || isChatStreaming}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-40 cursor-pointer transition-colors"
+                aria-label="Send message"
+              >
+                {stageSending || isChatStreaming ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+              </button>
+            </form>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Stage Settings Panel (opened via TopBar Settings icon) */}
@@ -678,6 +981,21 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
           "upload or change hologram".includes(q) ||
           "aeris hologram".includes(q) ||
           "aether hologram".includes(q);
+        const showInteractionCard =
+          !q ||
+          "conversation & interaction".includes(q) ||
+          "communication mode".includes(q) ||
+          "voice response".includes(q) ||
+          "microphone mode".includes(q) ||
+          "interface".includes(q);
+        const showAnimationCard =
+          !q ||
+          "3d animation & graphics".includes(q) ||
+          "quality".includes(q) ||
+          "particles".includes(q) ||
+          "wings".includes(q) ||
+          "rings".includes(q) ||
+          "lightning".includes(q);
         const systemItems = [
           {
             key: "voice",
@@ -737,10 +1055,22 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         const showSwitchMode = !q || switchModeLabel.toLowerCase().includes(q);
         const noMatches =
           !showHologramCard &&
+          !showInteractionCard &&
+          !showAnimationCard &&
           systemItems.length === 0 &&
           !showCharMic &&
           !showChatbot &&
           !showSwitchMode;
+
+        const updateFx = (key: keyof AnimationSettingsState["effects"], val: boolean) => {
+          onUpdateAnimationSettings?.({
+            ...animationSettings,
+            effects: {
+              ...animationSettings.effects,
+              [key]: val,
+            },
+          });
+        };
 
         return (
           <div
@@ -818,6 +1148,205 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                         <Upload className="h-3.5 w-3.5" />
                         <span>AETHER Hologram</span>
                       </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Conversation & Interaction Controls */}
+                {showInteractionCard && onUpdateInteractionSettings && (
+                  <div
+                    data-testid="settings-interaction-section"
+                    className="rounded-xl border border-sky-500/25 bg-[#050814] p-3 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-sky-200">
+                        Conversation &amp; Interaction
+                      </span>
+                      {onClearConversation && (
+                        <button
+                          type="button"
+                          onClick={() => onClearConversation()}
+                          className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-white cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>New Chat</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-neutral-400">Communication</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { id: "text", label: "Text" },
+                              { id: "voice", label: "Voice" },
+                              { id: "text_voice", label: "Both" },
+                            ] as Array<{ id: CommunicationMode; label: string }>
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onUpdateInteractionSettings({
+                                  ...interactionSettings,
+                                  communicationMode: opt.id,
+                                  voiceResponseMode:
+                                    opt.id === "text"
+                                      ? "text_only"
+                                      : interactionSettings.voiceResponseMode === "text_only"
+                                      ? "auto_speak"
+                                      : interactionSettings.voiceResponseMode,
+                                })
+                              }
+                              className={`rounded-md px-2 py-1 cursor-pointer ${
+                                interactionSettings.communicationMode === opt.id
+                                  ? "bg-sky-600 text-white"
+                                  : "bg-black text-neutral-400 hover:text-white"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-neutral-400">Voice Response</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { id: "auto_speak", label: "Auto-Speak" },
+                              { id: "text_only", label: "Text-Only" },
+                              { id: "on_request", label: "On Request" },
+                            ] as Array<{ id: VoiceResponseMode; label: string }>
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onUpdateInteractionSettings({
+                                  ...interactionSettings,
+                                  voiceResponseMode: opt.id,
+                                })
+                              }
+                              className={`rounded-md px-2 py-1 cursor-pointer ${
+                                interactionSettings.voiceResponseMode === opt.id
+                                  ? "bg-sky-600 text-white"
+                                  : "bg-black text-neutral-400 hover:text-white"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-neutral-400">Microphone</span>
+                        <div className="flex gap-1">
+                          {(
+                            [
+                              { id: "push_to_talk", label: "Push" },
+                              { id: "continuous", label: "Continuous" },
+                              { id: "disabled", label: "Off" },
+                            ] as Array<{ id: MicrophoneMode; label: string }>
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                if (opt.id === "disabled" && micActive) {
+                                  stopStageMicrophone(false);
+                                }
+                                onUpdateInteractionSettings({
+                                  ...interactionSettings,
+                                  micMode: opt.id,
+                                  continuousVoiceConversation: opt.id === "continuous",
+                                });
+                              }}
+                              className={`rounded-md px-2 py-1 cursor-pointer ${
+                                interactionSettings.micMode === opt.id
+                                  ? "bg-sky-600 text-white"
+                                  : "bg-black text-neutral-400 hover:text-white"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3D Animation & Graphics Controls */}
+                {showAnimationCard && onUpdateAnimationSettings && (
+                  <div
+                    data-testid="settings-animation-section"
+                    className="rounded-xl border border-indigo-500/25 bg-[#050814] p-3 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-indigo-200">
+                        3D Animation &amp; Graphics
+                      </span>
+                      <div className="flex gap-1 text-[11px]">
+                        {(["low", "medium", "high"] as AnimationQualityTier[]).map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAnimationSettings({
+                                ...animationSettings,
+                                quality: tier,
+                              })
+                            }
+                            className={`rounded-md px-2 py-0.5 capitalize cursor-pointer ${
+                              animationSettings.quality === tier
+                                ? "bg-indigo-600 text-white"
+                                : "bg-black text-neutral-400 hover:text-white"
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                      {(
+                        [
+                          { key: "particles", label: "Particles" },
+                          { key: "orbitalRings", label: "Orbital Rings" },
+                          { key: "lightningWaves", label: "Lightning" },
+                          { key: "energyWings", label: "Energy Wings" },
+                          { key: "scanSweep", label: "Scan Sweep" },
+                          { key: "facialExpressions", label: "Expressions" },
+                        ] as Array<{
+                          key: keyof AnimationSettingsState["effects"];
+                          label: string;
+                        }>
+                      ).map((fx) => {
+                        const enabled = animationSettings.effects[fx.key];
+                        return (
+                          <button
+                            key={fx.key}
+                            type="button"
+                            onClick={() => updateFx(fx.key, !enabled)}
+                            className={`flex items-center justify-between rounded-lg border px-2 py-1.5 cursor-pointer ${
+                              enabled
+                                ? "border-indigo-400/40 bg-indigo-950/40 text-indigo-100"
+                                : "border-neutral-800 bg-black text-neutral-500"
+                            }`}
+                          >
+                            <span>{fx.label}</span>
+                            <span className="text-[10px] font-semibold">
+                              {enabled ? "ON" : "OFF"}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

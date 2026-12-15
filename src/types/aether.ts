@@ -21,8 +21,58 @@ export type AetherActivityState =
   | "searching"
   | "thinking"
   | "speaking"
+  | "learning"
+  | "working"
+  | "success"
   | "error"
+  | "sleeping"
+  | "waking"
   | "offline";
+
+export type HologramExpression =
+  | "normal"
+  | "happy"
+  | "thinking"
+  | "curious"
+  | "serious"
+  | "confused"
+  | "sad"
+  | "excited";
+
+export type AnimationQualityTier = "low" | "medium" | "high";
+
+export interface AnimationEffectsConfig {
+  particles: boolean;
+  orbitalRings: boolean;
+  lightningWaves: boolean;
+  energyWings: boolean;
+  scanSweep: boolean;
+  facialExpressions: boolean;
+}
+
+export interface AnimationSettingsState {
+  quality: AnimationQualityTier;
+  autoAdaptMobile: boolean;
+  effects: AnimationEffectsConfig;
+  sleepTimeoutSec: number;
+}
+
+export type UnifiedInterfaceMode = "unified" | "search" | "hologram" | "core";
+
+export type CommunicationMode = "text" | "voice" | "text_voice";
+
+export type VoiceResponseMode = "auto_speak" | "text_only" | "on_request";
+
+export type MicrophoneMode = "push_to_talk" | "continuous" | "disabled";
+
+export interface InteractionSettingsState {
+  preferredInterface: UnifiedInterfaceMode;
+  communicationMode: CommunicationMode;
+  voiceResponseMode: VoiceResponseMode;
+  micMode: MicrophoneMode;
+  paused: boolean;
+  continuousVoiceConversation: boolean;
+}
 
 export type AssistantCompanionId = "aether" | "aeris";
 
@@ -35,7 +85,29 @@ export type VoiceProviderId =
   | "elevenlabs"
   | "browser-speech";
 
-export type VoiceLanguage = "auto" | "en-IN" | "hi-IN" | "en-US";
+export type VoiceLanguage =
+  | "auto"
+  | "en-IN"
+  | "en-US"
+  | "hi-IN"
+  | "mr-IN"
+  | "ja-JP"
+  | "ko-KR"
+  | "zh-CN"
+  | "es-ES"
+  | "fr-FR"
+  | "de-DE"
+  | "ar-SA"
+  | "pt-BR"
+  | "ru-RU"
+  | "it-IT"
+  | "bn-IN"
+  | "ta-IN"
+  | "te-IN"
+  | "gu-IN"
+  | "pa-IN"
+  | "ur-PK"
+  | (string & {});
 
 export type VoiceEmotion =
   | "adaptive"
@@ -150,12 +222,50 @@ export type PersonalityMode =
 
 export interface UserProfileState {
   displayName: string;
-  preferredLanguage: "auto" | "en-IN" | "hi-IN" | "en-US";
+  preferredLanguage: VoiceLanguage;
   responseStyle: "concise" | "balanced" | "detailed";
   personalityMode?: PersonalityMode;
   roleOrFocus: string;
   saveChatHistory: boolean;
   retentionDays: number;
+}
+
+export interface ProactiveFriendSettings {
+  proactiveEnabled: boolean;
+  autoCheckIns: boolean;
+  dailyScheduleTime: string;
+  inactivityDelayMinutes: number;
+  projectFollowUps: boolean;
+  learningReminders: boolean;
+  taskReminders: boolean;
+  frequency: "low" | "balanced" | "frequent";
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  doNotDisturb: boolean;
+  pauseAllUntil: number | null;
+}
+
+export interface ProactiveNotificationItem {
+  id: string;
+  kind:
+    | "project_followup"
+    | "task_reminder"
+    | "learning_reminder"
+    | "friendly_checkin"
+    | "welcome_back"
+    | "daily_schedule";
+  title: string;
+  message: string;
+  language: string;
+  reason: string;
+  priority: "low" | "normal" | "high";
+  createdAt: number;
+  read: boolean;
+  dismissed: boolean;
+  triggerSource: "scheduler" | "manual_evaluate" | "daily_schedule" | "context_sync";
+  relatedProjectId?: string;
+  relatedTaskId?: string;
 }
 
 export interface ChatFeedbackEntry {
@@ -197,6 +307,10 @@ export interface GeneratedImageArtifact {
 export interface GroundingSource {
   title: string;
   uri: string;
+  source?: string;
+  publishedAt?: string;
+  reliabilityScore?: number;
+  reliabilityTier?: string;
 }
 
 export interface CycleStepTrace {
@@ -237,7 +351,7 @@ export interface ChatMessage {
   searchError?: string;
   searchQuery?: string;
   voiceIdentity?: VoiceIdentityId;
-  detectedLanguage?: "en-IN" | "hi-IN" | "en-US";
+  detectedLanguage?: Exclude<VoiceLanguage, "auto">;
   enginesUsed?: string[];
   reasoningMeta?: ReasoningMetadata;
   agentPerspectives?: AgentPerspective[];

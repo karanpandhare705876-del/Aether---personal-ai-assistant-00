@@ -9,6 +9,36 @@ const VOICE_SETTINGS_KEY = "aether-voice-settings-v3";
 const LEGACY_VOICE_SETTINGS_KEY_V2 = "aether-voice-settings-v2";
 const LEGACY_VOICE_SETTINGS_KEY = "aether-voice-settings-v1";
 
+export interface LanguageOption {
+  value: VoiceLanguage;
+  label: string;
+  nativeLabel: string;
+}
+
+export const LANGUAGE_OPTIONS: LanguageOption[] = [
+  { value: "auto", label: "Auto-Detect (All Languages)", nativeLabel: "Auto" },
+  { value: "en-IN", label: "English (India)", nativeLabel: "English" },
+  { value: "en-US", label: "English (US)", nativeLabel: "English" },
+  { value: "hi-IN", label: "Hindi / Hinglish", nativeLabel: "हिन्दी" },
+  { value: "mr-IN", label: "Marathi", nativeLabel: "मराठी" },
+  { value: "ja-JP", label: "Japanese", nativeLabel: "日本語" },
+  { value: "ko-KR", label: "Korean", nativeLabel: "한국어" },
+  { value: "zh-CN", label: "Chinese (Mandarin)", nativeLabel: "中文" },
+  { value: "es-ES", label: "Spanish", nativeLabel: "Español" },
+  { value: "fr-FR", label: "French", nativeLabel: "Français" },
+  { value: "de-DE", label: "German", nativeLabel: "Deutsch" },
+  { value: "ar-SA", label: "Arabic", nativeLabel: "العربية" },
+  { value: "pt-BR", label: "Portuguese", nativeLabel: "Português" },
+  { value: "ru-RU", label: "Russian", nativeLabel: "Русский" },
+  { value: "it-IT", label: "Italian", nativeLabel: "Italiano" },
+  { value: "bn-IN", label: "Bengali", nativeLabel: "বাংলা" },
+  { value: "ta-IN", label: "Tamil", nativeLabel: "தமிழ்" },
+  { value: "te-IN", label: "Telugu", nativeLabel: "తెలుగు" },
+  { value: "gu-IN", label: "Gujarati", nativeLabel: "ગુજરાતી" },
+  { value: "pa-IN", label: "Punjabi", nativeLabel: "ਪੰਜਾਬੀ" },
+  { value: "ur-PK", label: "Urdu", nativeLabel: "اردو" },
+];
+
 export interface VoiceIdentityMetadata {
   id: VoiceIdentityId;
   name: "MIKASA" | "HINATA" | "ITACHI";
@@ -21,6 +51,8 @@ export interface VoiceIdentityMetadata {
   styleNotes: string[];
   sampleEn: string;
   sampleHi: string;
+  sampleMr: string;
+  sampleJa: string;
 }
 
 export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetadata> = {
@@ -46,6 +78,10 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
       "Stay calm and focused. Tell me the objective, and I will see it through cleanly.",
     sampleHi:
       "शांत और केंद्रित रहें। बस मुझे लक्ष्य बताइए, हम इसे पूरी स्पष्टता से पूरा करेंगे।",
+    sampleMr:
+      "शांत आणि केंद्रित राहा. तुमचे ध्येय सांगा, आपण ते अचूकपणे पूर्ण करू.",
+    sampleJa:
+      "落ち着いて集中しましょう。目的を教えてくれれば、最後までしっかりやり遂げます。",
   },
   hinata: {
     id: "hinata",
@@ -69,6 +105,10 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
       "I am right here with you. Take your time, and let us work through your ideas step by step.",
     sampleHi:
       "मैं यहीं आपके साथ हूँ। आराम से बताइए, हम हर विचार पर एक-एक करके साथ काम करेंगे।",
+    sampleMr:
+      "मी इथेच तुमच्या सोबत आहे. निवांत सांगा, आपण प्रत्येक कल्पना टप्प्याटप्प्याने पूर्ण करू.",
+    sampleJa:
+      "私がそばにいますよ。焦らずに、ひとつずつ一緒に進めていきましょうね。",
   },
   itachi: {
     id: "itachi",
@@ -92,6 +132,10 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
       "Look closely beneath the surface. Clarity comes only when the mind becomes completely still.",
     sampleHi:
       "सतह से आगे ध्यान से देखिए। जब मन पूरी तरह शांत होता है, तभी वास्तविक स्पष्टता मिलती है।",
+    sampleMr:
+      "वरवरच्या पलीकडे नीट पहा. मन पूर्ण शांत झाल्यावरच खरी स्पष्टता दिसते.",
+    sampleJa:
+      "表面の奥をよく見ることだ。心が完全に静まったとき、初めて本質が見えてくる。",
   },
 };
 
@@ -252,11 +296,39 @@ export async function hydrateVoiceSettingsFromServer(): Promise<VoiceSettingsSta
 export function detectClientSpeechLanguage(
   text: string,
   preferred: VoiceLanguage
-): "en-IN" | "hi-IN" | "en-US" {
-  if (preferred !== "auto") return preferred;
-  if (/[\u0900-\u097F]/.test(text)) return "hi-IN";
+): Exclude<VoiceLanguage, "auto"> {
+  if (preferred && preferred !== "auto") return preferred;
+  if (/[\u3040-\u309F\u30A0-\u30FF]/.test(text)) return "ja-JP";
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(text)) return "ko-KR";
+  if (/[\u4E00-\u9FFF]/.test(text)) return "zh-CN";
+  if (/[\u0980-\u09FF]/.test(text)) return "bn-IN";
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta-IN";
+  if (/[\u0C00-\u0C7F]/.test(text)) return "te-IN";
+  if (/[\u0A80-\u0AFF]/.test(text)) return "gu-IN";
+  if (/[\u0A00-\u0A7F]/.test(text)) return "pa-IN";
+  if (/[\u0400-\u04FF]/.test(text)) return "ru-RU";
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return /[\u0679\u0688\u0691\u06BA\u06C1\u06C3\u06D2\u06AF\u0686\u067E]|(اردو|کیا|ہوں|ہیں)/i.test(
+      text
+    )
+      ? "ur-PK"
+      : "ar-SA";
+  }
+  if (/[\u0900-\u097F]/.test(text)) {
+    if (
+      /(मराठी|तुला|मला|आहे|येते|बोलता|माझं|तुझं|काय|आपण|नक्की|नमस्कार)/.test(text)
+    ) {
+      return "mr-IN";
+    }
+    return "hi-IN";
+  }
+  if (/[¿¡ñ]|(\bhola\b|\bgracias\b|\bespañol\b)/i.test(text)) return "es-ES";
+  if (/(\bbonjour\b|\bmerci\b|\bfrançais\b)/i.test(text)) return "fr-FR";
+  if (/[äöüß]|(\bhallo\b|\bdanke\b|\bdeutsch\b)/i.test(text)) return "de-DE";
+  if (/[ãõç]|(\bolá\b|\bobrigado\b|\bportuguês\b)/i.test(text)) return "pt-BR";
+  if (/(\bciao\b|\bgrazie\b|\bitaliano\b)/i.test(text)) return "it-IT";
   if (
-    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh)\b/i.test(
+    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh|sikhao)\b/i.test(
       text
     )
   ) {

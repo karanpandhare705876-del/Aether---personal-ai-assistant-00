@@ -139,6 +139,10 @@ test("scoreSourceReliability, detectSourceConflicts, and buildStructuredResearch
   const report = buildStructuredResearchReport({
     query: "Test query",
     intent: "general",
+    language: "en",
+    subQueries: ["Test query"],
+    providersQueried: ["DuckDuckGo Web"],
+    providersSucceeded: ["DuckDuckGo Web"],
     fetchedAt: Date.now(),
     cacheHit: false,
     errors: [],

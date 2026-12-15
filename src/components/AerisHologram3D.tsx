@@ -10,19 +10,32 @@ import {
   VRMLoaderPlugin,
   VRMUtils,
 } from "@pixiv/three-vrm";
-import { AetherActivityState } from "../types/aether";
+import {
+  AetherActivityState,
+  AnimationSettingsState,
+  HologramExpression,
+} from "../types/aether";
+import {
+  DEFAULT_ANIMATION_SETTINGS,
+  detectSoftwareWebGL,
+  getHologramStateParams,
+  mapActivityAndTextToExpression,
+  resolveAnimationBudget,
+} from "../utils/aether3dAnimation";
 import { AerisSpatialState } from "../utils/aerisVoiceCommands";
 import { StoredAerisModel, StoredCoreVisual } from "../utils/assetStorage";
 
 interface AerisHologram3DProps {
   variant?: "aether" | "aeris";
   activity: AetherActivityState;
+  expression?: HologramExpression;
   speechAmplitude: number;
   aerisState: AerisSpatialState;
   autoOrbit: boolean;
   resetSignal?: number;
   customModel: StoredAerisModel | null;
   customCoreVisual?: StoredCoreVisual | null;
+  animationSettings?: AnimationSettingsState;
   onModelStatusChange?: (status: {
     loadedType: "procedural" | "vrm" | "glb" | "image";
     modelName: string;
@@ -59,12 +72,15 @@ interface ProceduralRig {
   haloGroup: THREE.Group;
   leftWing: THREE.Group;
   rightWing: THREE.Group;
+  leftWingAuraMat: THREE.MeshBasicMaterial;
+  rightWingAuraMat: THREE.MeshBasicMaterial;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   hairBackGroup: THREE.Group;
   crystalRingGroup: THREE.Group;
   hologramUniforms: Array<{ value: number }>;
   particlePoints: THREE.Points;
+  particleGeo: THREE.BufferGeometry;
   particleMat: THREE.PointsMaterial;
   coreGroup: THREE.Group;
   coreRings: THREE.Mesh[];
@@ -76,6 +92,10 @@ interface ProceduralRig {
   coreArcLines: CoreArcLine[];
   beamMesh: THREE.Mesh;
   beamMat: THREE.ShaderMaterial;
+  scanSweepRing: THREE.Mesh;
+  scanSweepMat: THREE.MeshBasicMaterial;
+  floorProjectionRing: THREE.Mesh;
+  floorProjectionMat: THREE.MeshBasicMaterial;
 }
 
 function applyHologramShaderEffect(
@@ -158,20 +178,20 @@ function buildProceduralAerisScene(): ProceduralRig {
 
   // Shared calibrated PBR holographic materials (preserving AERIS silver/obsidian/sapphire palette)
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xeaf2ff,
-    roughness: 0.38,
-    metalness: 0.08,
-    emissive: 0x0c2444,
-    emissiveIntensity: 0.42,
+    color: 0xdce8f8,
+    roughness: 0.45,
+    metalness: 0.06,
+    emissive: 0x0a1e38,
+    emissiveIntensity: 0.22,
   });
-  applyHologramShaderEffect(skinMat, hologramUniforms, 0x7dd3fc, 0.45);
+  applyHologramShaderEffect(skinMat, hologramUniforms, 0x7dd3fc, 0.34);
 
   const silverHairMat = new THREE.MeshStandardMaterial({
-    color: 0xdbeafe,
-    roughness: 0.28,
-    metalness: 0.28,
+    color: 0xcbe0fa,
+    roughness: 0.32,
+    metalness: 0.26,
     emissive: 0x1e3a8a,
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.2,
   });
   applyHologramShaderEffect(silverHairMat, hologramUniforms, 0x93c5fd, 0.58);
 
@@ -219,19 +239,19 @@ function buildProceduralAerisScene(): ProceduralRig {
   });
 
   const featherMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    roughness: 0.28,
-    metalness: 0.18,
+    color: 0xd6ecfe,
+    roughness: 0.34,
+    metalness: 0.16,
     transparent: true,
     opacity: 0.9,
     emissive: 0x1d4ed8,
-    emissiveIntensity: 0.36,
+    emissiveIntensity: 0.22,
     side: THREE.DoubleSide,
   });
-  applyHologramShaderEffect(featherMat, hologramUniforms, 0x7dd3fc, 0.88);
+  applyHologramShaderEffect(featherMat, hologramUniforms, 0x7dd3fc, 0.62);
 
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
-  const mouthMat = new THREE.MeshBasicMaterial({ color: 0xbae6fd });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0284c7 });
+  const mouthMat = new THREE.MeshBasicMaterial({ color: 0x0369a1 });
 
   // 1. Integrated AETHER Core Projector Base (always visible beneath & around AERIS from 360°)
   const coreGroup = new THREE.Group();
@@ -462,7 +482,7 @@ function buildProceduralAerisScene(): ProceduralRig {
   headGroup.add(rightEye);
 
   // Expressive holographic brow arcs for attentive/thinking poise
-  const browMat = new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.85 });
+  const browMat = new THREE.MeshBasicMaterial({ color: 0x0c4a6e, transparent: true, opacity: 0.88 });
   const leftBrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.004, 0.032, 4, 8), browMat);
   leftBrow.rotation.z = Math.PI / 2 + 0.08;
   leftBrow.position.set(-0.056, 0.046, 0.136);
@@ -597,8 +617,25 @@ function buildProceduralAerisScene(): ProceduralRig {
   bodyGroup.add(leftArm);
   bodyGroup.add(rightArm);
 
-  // 5. Twin Multi-Feathered 3D Angelic Wings with Hanging Sapphire Drops
-  const buildWing = (side: -1 | 1): THREE.Group => {
+  // 5. Twin Multi-Feathered 3D Angelic Wings with Hanging Sapphire Drops + Energy Wing Aura
+  const leftWingAuraMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const rightWingAuraMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const buildWing = (side: -1 | 1, auraMat: THREE.MeshBasicMaterial): THREE.Group => {
     const wing = new THREE.Group();
     wing.position.set(side * 0.1, 0.18, -0.13);
     wing.rotation.y = side * -0.26;
@@ -624,6 +661,12 @@ function buildProceduralAerisScene(): ProceduralRig {
       wing.add(feather);
     }
 
+    // Translucent holographic energy wing aura arc
+    const auraBlade = createFeatherMesh(1.32, 0.42, auraMat);
+    auraBlade.position.set(side * 0.28, 0.04, -0.06);
+    auraBlade.rotation.z = side * -1.1;
+    wing.add(auraBlade);
+
     // Hanging sapphire crystals along wing arc
     for (let k = 0; k < 3; k++) {
       const gem = new THREE.Mesh(
@@ -638,8 +681,8 @@ function buildProceduralAerisScene(): ProceduralRig {
     return wing;
   };
 
-  const leftWing = buildWing(-1);
-  const rightWing = buildWing(1);
+  const leftWing = buildWing(-1, leftWingAuraMat);
+  const rightWing = buildWing(1, rightWingAuraMat);
   bodyGroup.add(leftWing);
   bodyGroup.add(rightWing);
 
@@ -733,6 +776,38 @@ function buildProceduralAerisScene(): ProceduralRig {
   aetherHolonGroup.visible = false;
   root.add(aetherHolonGroup);
 
+  // 9. Holographic Scan Sweep Ring & Floor Projection Disc
+  const scanSweepMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.38,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const scanSweepRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.68, 0.008, 10, 72),
+    scanSweepMat
+  );
+  scanSweepRing.rotation.x = Math.PI / 2;
+  scanSweepRing.position.y = -0.95;
+  root.add(scanSweepRing);
+
+  const floorProjectionMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const floorProjectionRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 1.18, 64),
+    floorProjectionMat
+  );
+  floorProjectionRing.rotation.x = -Math.PI / 2;
+  floorProjectionRing.position.y = -1.06;
+  root.add(floorProjectionRing);
+
   return {
     root,
     bodyGroup,
@@ -752,12 +827,15 @@ function buildProceduralAerisScene(): ProceduralRig {
     haloGroup,
     leftWing,
     rightWing,
+    leftWingAuraMat,
+    rightWingAuraMat,
     leftArm,
     rightArm,
     hairBackGroup,
     crystalRingGroup,
     hologramUniforms,
     particlePoints,
+    particleGeo: pGeo,
     particleMat: pMat,
     coreGroup,
     coreRings,
@@ -769,6 +847,10 @@ function buildProceduralAerisScene(): ProceduralRig {
     coreArcLines,
     beamMesh,
     beamMat,
+    scanSweepRing,
+    scanSweepMat,
+    floorProjectionRing,
+    floorProjectionMat,
   };
 }
 
@@ -825,32 +907,48 @@ function fitObjectIntoBounds(
 export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
   variant = "aeris",
   activity,
+  expression,
   speechAmplitude,
   aerisState,
   autoOrbit,
   resetSignal = 0,
   customModel,
   customCoreVisual = null,
+  animationSettings = DEFAULT_ANIMATION_SETTINGS,
   onModelStatusChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
+  const resolvedExpression =
+    expression ?? mapActivityAndTextToExpression(activity);
+  const isMobileViewport =
+    typeof window !== "undefined" ? window.innerWidth < 640 : false;
+  const resolvedQualityTier = resolveAnimationBudget(
+    animationSettings,
+    isMobileViewport,
+    false
+  ).tier;
+
   const livePropsRef = useRef({
     variant,
     activity,
+    expression: resolvedExpression,
     speechAmplitude,
     aerisState,
     autoOrbit,
     resetSignal,
+    animationSettings,
   });
   livePropsRef.current = {
     variant,
     activity,
+    expression: resolvedExpression,
     speechAmplitude,
     aerisState,
     autoOrbit,
     resetSignal,
+    animationSettings,
   };
 
   useEffect(() => {
@@ -862,31 +960,30 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
 
     // Renderer initialization with WebGL & software GL check
     let renderer: THREE.WebGLRenderer;
+    let isSoftwareGl = false;
     try {
       const probeCanvas = document.createElement("canvas");
       const probeGl =
         probeCanvas.getContext("webgl2") || probeCanvas.getContext("webgl");
-      let isSoftwareGl = false;
-      if (probeGl) {
-        const dbg = probeGl.getExtension("WEBGL_debug_renderer_info");
-        if (dbg) {
-          const rStr = String(
-            probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || ""
-          ).toLowerCase();
-          isSoftwareGl = /swiftshader|llvmpipe|software|mesa/.test(rStr);
-        }
-      }
+      isSoftwareGl = detectSoftwareWebGL(probeGl);
+      const initBudget = resolveAnimationBudget(
+        livePropsRef.current.animationSettings,
+        window.innerWidth < 640,
+        isSoftwareGl
+      );
 
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
+        antialias: !isSoftwareGl && initBudget.tier !== "low",
         alpha: true,
         powerPreference: "high-performance",
       });
       renderer.setPixelRatio(
-        isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+        isSoftwareGl
+          ? 1
+          : Math.min(window.devicePixelRatio || 1, initBudget.pixelRatioCap)
       );
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.15;
+      renderer.toneMappingExposure = 1.02;
     } catch {
       onModelStatusChange?.({
         loadedType: "procedural",
@@ -931,11 +1028,11 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     const camera = new THREE.PerspectiveCamera(40, initAspect, 0.1, 45);
     camera.position.set(0, 0.14, baseCamZ);
 
-    const keyLight = new THREE.DirectionalLight(0xe0f2fe, 2.0);
-    keyLight.position.set(2.8, 3.4, 3.2);
+    const keyLight = new THREE.DirectionalLight(0xe0f2fe, 1.35);
+    keyLight.position.set(2.4, 3.2, 3.2);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x38bdf8, 1.1);
+    const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.95);
     fillLight.position.set(-3.0, 1.2, 2.4);
     scene.add(fillLight);
 
@@ -1280,18 +1377,25 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     let smoothAmp = 0;
     let blinkTimer = 0;
     let nextBlinkAt = 3.2;
+    let doubleBlinkArmed = false;
     let voicePhase = 0;
     let currentRotOffset = 0;
     let currentZoomScale = 1;
     let lastResetSignal = livePropsRef.current.resetSignal;
     let prevActivity: AetherActivityState = livePropsRef.current.activity;
     let completionPulse = 0;
+    let materializeProgress = 0;
 
-    // Smooth damped activity weights
+    // Smooth damped activity weights across all 11 states
     let wListen = 0;
     let wSearch = 0;
     let wThink = 0;
     let wSpeak = 0;
+    let wLearn = 0;
+    let wWork = 0;
+    let wSuccess = 0;
+    let wWake = 0;
+    let wSleep = 0;
     let wError = 0;
     let wOffline = 0;
 
@@ -1300,6 +1404,11 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
     const COLOR_SEARCH = new THREE.Color(0x60a5fa);
     const COLOR_THINK = new THREE.Color(0x818cf8);
     const COLOR_SPEAK = new THREE.Color(0x7dd3fc);
+    const COLOR_LEARN = new THREE.Color(0xa78bfa);
+    const COLOR_WORK = new THREE.Color(0x0ea5e9);
+    const COLOR_SUCCESS = new THREE.Color(0x34d399);
+    const COLOR_WAKE = new THREE.Color(0xbae6fd);
+    const COLOR_SLEEP = new THREE.Color(0x1e3a8a);
     const COLOR_ERROR = new THREE.Color(0xf59e0b);
     const COLOR_OFFLINE = new THREE.Color(0x475569);
     const COLOR_COMPLETE = new THREE.Color(0xbae6fd);
@@ -1315,11 +1424,34 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       const {
         variant: activeVariant,
         activity: act,
+        expression: activeExpression,
         speechAmplitude: ampRaw,
         aerisState: st,
         autoOrbit: orbitFlag,
         resetSignal: curResetSignal,
+        animationSettings: animCfg,
       } = livePropsRef.current;
+
+      const budget = resolveAnimationBudget(
+        animCfg,
+        container.clientWidth < 640,
+        isSoftwareGl
+      );
+      proceduralRig.particlePoints.visible = budget.enableParticles;
+      proceduralRig.particleGeo.setDrawRange(
+        0,
+        Math.min(120, budget.ambientParticleCount)
+      );
+      proceduralRig.coreRings.forEach((r) => {
+        r.visible = budget.enableOrbitalRings;
+      });
+      proceduralRig.coreArcLines.forEach((a) => {
+        a.line.visible = budget.enableLightning;
+      });
+      proceduralRig.scanSweepRing.visible = budget.enableScanSweep;
+      proceduralRig.floorProjectionRing.visible = budget.enableScanSweep;
+      proceduralRig.leftWingAuraMat.opacity = budget.enableWingsGlow ? 0.24 : 0;
+      proceduralRig.rightWingAuraMat.opacity = budget.enableWingsGlow ? 0.24 : 0;
 
       if (curResetSignal !== lastResetSignal) {
         lastResetSignal = curResetSignal;
@@ -1331,10 +1463,15 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         controls.update();
       }
 
-      // Trigger subtle settle/completion wave when transitioning back to idle from an active state
+      if (act === "waking" && prevActivity !== "waking") {
+        materializeProgress = 0.25;
+      }
+      materializeProgress = Math.min(1, materializeProgress + delta * 1.6);
+
+      // Trigger subtle settle/completion wave when transitioning back to idle or success
       if (
-        act === "idle" &&
-        (prevActivity === "speaking" || prevActivity === "thinking" || prevActivity === "searching")
+        (act === "idle" || act === "success") &&
+        (prevActivity === "speaking" || prevActivity === "thinking" || prevActivity === "searching" || prevActivity === "working")
       ) {
         completionPulse = 1;
       }
@@ -1343,33 +1480,45 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         completionPulse = Math.max(0, completionPulse - delta * 1.4);
       }
 
-      // Damp activity weights cleanly for silky state transitions
+      // Damp activity weights cleanly for silky 11-state transitions
       wListen = THREE.MathUtils.damp(wListen, act === "listening" ? 1 : 0, 7, delta);
       wSearch = THREE.MathUtils.damp(wSearch, act === "searching" ? 1 : 0, 7, delta);
       wThink = THREE.MathUtils.damp(wThink, act === "thinking" ? 1 : 0, 7, delta);
       wSpeak = THREE.MathUtils.damp(wSpeak, act === "speaking" ? 1 : 0, 8, delta);
+      wLearn = THREE.MathUtils.damp(wLearn, act === "learning" ? 1 : 0, 7, delta);
+      wWork = THREE.MathUtils.damp(wWork, act === "working" ? 1 : 0, 7, delta);
+      wSuccess = THREE.MathUtils.damp(wSuccess, act === "success" ? 1 : 0, 7, delta);
+      wWake = THREE.MathUtils.damp(wWake, act === "waking" ? 1 : 0, 7, delta);
+      wSleep = THREE.MathUtils.damp(wSleep, act === "sleeping" ? 1 : 0, 5, delta);
       wError = THREE.MathUtils.damp(wError, act === "error" ? 1 : 0, 7, delta);
       wOffline = THREE.MathUtils.damp(wOffline, act === "offline" ? 1 : 0, 5, delta);
 
       const targetAmp = act === "speaking" ? Math.max(ampRaw, 0.18) : ampRaw;
       smoothAmp = THREE.MathUtils.damp(smoothAmp, targetAmp, 14, delta);
-      voicePhase += delta * (4.5 + smoothAmp * 16 + wThink * 2.5);
+      voicePhase += delta * (4.5 + smoothAmp * 16 + wThink * 2.5 + wWork * 2.0);
 
       // Blend target Core luminescence color according to current activity
       activeCoreColor.copy(COLOR_IDLE);
       if (wListen > 0.01) activeCoreColor.lerp(COLOR_LISTEN, wListen);
       if (wSearch > 0.01) activeCoreColor.lerp(COLOR_SEARCH, wSearch);
       if (wThink > 0.01) activeCoreColor.lerp(COLOR_THINK, wThink);
+      if (wLearn > 0.01) activeCoreColor.lerp(COLOR_LEARN, wLearn);
+      if (wWork > 0.01) activeCoreColor.lerp(COLOR_WORK, wWork);
       if (wSpeak > 0.01) activeCoreColor.lerp(COLOR_SPEAK, wSpeak * 0.85);
+      if (wSuccess > 0.01) activeCoreColor.lerp(COLOR_SUCCESS, wSuccess);
+      if (wWake > 0.01) activeCoreColor.lerp(COLOR_WAKE, wWake);
+      if (wSleep > 0.01) activeCoreColor.lerp(COLOR_SLEEP, wSleep * 0.88);
       if (wError > 0.01) activeCoreColor.lerp(COLOR_ERROR, wError);
       if (wOffline > 0.01) activeCoreColor.lerp(COLOR_OFFLINE, wOffline * 0.9);
       if (completionPulse > 0.01) activeCoreColor.lerp(COLOR_COMPLETE, completionPulse * 0.45);
+
+      const stateParams = getHologramStateParams(act, activeExpression, smoothAmp);
 
       // Update hologram shader uniforms
       for (let i = 0; i < proceduralRig.hologramUniforms.length; i += 2) {
         proceduralRig.hologramUniforms[i].value = elapsed;
         proceduralRig.hologramUniforms[i + 1].value =
-          smoothAmp + wListen * 0.18 + wThink * 0.22 + completionPulse * 0.3;
+          smoothAmp + wListen * 0.18 + wThink * 0.22 + wWork * 0.24 + wSuccess * 0.3 + completionPulse * 0.3;
       }
 
       // Smoothly transition Core height & beam between AETHER (center Core) and AERIS (projector base)
@@ -1389,7 +1538,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       proceduralRig.aetherHolonGroup.visible =
         !hasCustomUploaded && activeVariant === "aether";
 
-      // Sync voice spatial commands smoothly without fighting user touch rotation
+      // Sync voice spatial commands smoothly + materialization settle
       const targetRotRad = THREE.MathUtils.degToRad(st.rotYDeg);
       currentRotOffset = THREE.MathUtils.damp(currentRotOffset, targetRotRad, 6, delta);
 
@@ -1410,12 +1559,19 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         6,
         delta
       );
-      proceduralRig.root.scale.setScalar(currentZoomScale);
+      const materializeScale = 0.88 + materializeProgress * 0.12;
+      proceduralRig.root.scale.setScalar(currentZoomScale * materializeScale);
 
       // Circular 360° auto-orbit pauses cleanly whenever user drags
       controls.autoRotate = Boolean((orbitFlag || st.orbitAuto) && !st.lockedStay && !isUserDragging);
       controls.autoRotateSpeed =
-        wThink > 0.25 || wSearch > 0.25 ? 2.1 : wListen > 0.25 ? 1.35 : wOffline > 0.5 ? 0.25 : 0.95;
+        wThink > 0.25 || wSearch > 0.25 || wWork > 0.25
+          ? 2.1
+          : wListen > 0.25
+          ? 1.35
+          : wOffline > 0.5 || wSleep > 0.5
+          ? 0.25
+          : 0.95;
       controls.update();
 
       // Core orbital projector rings, plasma tendrils, shell & central orb response
@@ -1423,19 +1579,23 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         1.0 +
         wThink * 1.65 +
         wSearch * 1.35 +
+        wWork * 1.85 +
+        wLearn * 1.25 +
         wListen * 0.65 +
         wSpeak * 0.75 +
+        wSuccess * 1.1 +
+        wWake * 1.3 +
         completionPulse * 0.9 -
-        wOffline * 0.65;
+        wOffline * 0.65 -
+        wSleep * 0.72;
 
       for (let i = 0; i < proceduralRig.coreRings.length; i++) {
         const ring = proceduralRig.coreRings[i];
         const dir = i % 2 === 0 ? 1 : -1;
         ring.rotation.z += delta * (0.35 + i * 0.14) * dir * ringSpeedMult;
-        // Subtle harmonic gyro precession during thinking/searching/speaking
         const tiltWave =
           Math.sin(elapsed * (1.2 + i * 0.35) + i) *
-          (0.03 + wThink * 0.08 + wSearch * 0.06 + smoothAmp * 0.05);
+          (0.03 + wThink * 0.08 + wSearch * 0.06 + wWork * 0.07 + smoothAmp * 0.05);
         ring.rotation.y = tiltWave * dir;
         if (proceduralRig.coreRingMats[i]) {
           proceduralRig.coreRingMats[i].color.copy(activeCoreColor);
@@ -1445,8 +1605,8 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
 
       // Dynamic plasma electrical arc lines in-place update
       const arcEnergy =
-        0.012 + wListen * 0.016 + wSearch * 0.022 + wThink * 0.036 + smoothAmp * 0.045 + wError * 0.03;
-      const arcSpeed = 3.2 + wThink * 6.0 + wSearch * 4.5 + smoothAmp * 8.0;
+        0.012 + wListen * 0.016 + wSearch * 0.022 + wThink * 0.036 + wWork * 0.04 + smoothAmp * 0.045 + wError * 0.03;
+      const arcSpeed = 3.2 + wThink * 6.0 + wWork * 7.0 + wSearch * 4.5 + smoothAmp * 8.0;
       for (let a = 0; a < proceduralRig.coreArcLines.length; a++) {
         const arc = proceduralRig.coreArcLines[a];
         const posArr = arc.positions;
@@ -1469,7 +1629,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           0.95,
           Math.max(
             0.08,
-            0.26 + wListen * 0.25 + wThink * 0.4 + wSearch * 0.3 + smoothAmp * 0.48 + completionPulse * 0.3 - wOffline * 0.2
+            0.26 + wListen * 0.25 + wThink * 0.4 + wWork * 0.4 + wSearch * 0.3 + smoothAmp * 0.48 + completionPulse * 0.3 - wOffline * 0.2 - wSleep * 0.22
           )
         );
       }
@@ -1479,12 +1639,12 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         Math.sin(elapsed * (2.5 + wListen * 1.8 + wThink * 3.0)) * (0.05 + wListen * 0.04 + wThink * 0.05) +
         smoothAmp * 0.28 +
         completionPulse * 0.14 -
-        wOffline * 0.1;
+        (wOffline + wSleep) * 0.1;
       proceduralRig.coreInnerOrb.scale.setScalar(orbPulse);
       proceduralRig.coreOrbMat.emissive.copy(activeCoreColor);
       proceduralRig.coreOrbMat.emissiveIntensity =
-        (2.0 + smoothAmp * 1.6 + wThink * 0.85 + wListen * 0.55 + completionPulse * 1.1) *
-        (1 - wOffline * 0.65);
+        (2.0 + smoothAmp * 1.6 + wThink * 0.85 + wWork * 0.9 + wSuccess * 1.1 + wListen * 0.55 + completionPulse * 1.1) *
+        Math.max(0.25, 1 - wOffline * 0.65 - wSleep * 0.7);
 
       proceduralRig.coreShellMesh.rotation.y -= delta * 0.45 * ringSpeedMult;
       proceduralRig.coreShellMesh.rotation.x += delta * 0.22 * ringSpeedMult;
@@ -1492,41 +1652,59 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       proceduralRig.coreShellMat.color.copy(activeCoreColor);
       proceduralRig.coreShellMat.opacity = Math.max(
         0.08,
-        0.22 + smoothAmp * 0.28 + wThink * 0.18 + completionPulse * 0.2 - wOffline * 0.12
+        0.22 + smoothAmp * 0.28 + wThink * 0.18 + completionPulse * 0.2 - wOffline * 0.12 - wSleep * 0.14
       );
 
       proceduralRig.beamMat.uniforms.uColor.value.copy(activeCoreColor);
       proceduralRig.beamMat.uniforms.uIntensity.value =
-        (0.32 + smoothAmp * 0.26 + wListen * 0.12 + wThink * 0.14 + completionPulse * 0.22) *
-        (1 - wOffline * 0.72);
+        (0.32 + smoothAmp * 0.26 + wListen * 0.12 + wThink * 0.14 + wSuccess * 0.2 + completionPulse * 0.22) *
+        Math.max(0.22, 1 - wOffline * 0.72 - wSleep * 0.75);
+
+      // Periodic upward scan sweep wave + floor projection pulse
+      if (budget.enableScanSweep) {
+        const scanCycle = (elapsed * 0.42 * stateParams.scanSpeed) % 1;
+        proceduralRig.scanSweepRing.position.y = -0.95 + scanCycle * 2.05;
+        proceduralRig.scanSweepRing.scale.setScalar(0.85 + Math.sin(scanCycle * Math.PI) * 0.35);
+        proceduralRig.scanSweepMat.color.copy(activeCoreColor);
+        proceduralRig.scanSweepMat.opacity = Math.sin(scanCycle * Math.PI) * (0.4 + smoothAmp * 0.3);
+        proceduralRig.floorProjectionMat.color.copy(activeCoreColor);
+        proceduralRig.floorProjectionMat.opacity = 0.22 + Math.sin(elapsed * 2.0) * 0.06 + smoothAmp * 0.15;
+      }
 
       customCoreGroup.rotation.y += delta * 0.35 * ringSpeedMult;
       projectorLight.color.copy(activeCoreColor);
       projectorLight.intensity =
         (2.4 + smoothAmp * 2.4 + wListen * 0.75 + wThink * 1.1 + completionPulse * 1.4) *
-        (1 - wOffline * 0.65);
+        Math.max(0.28, 1 - wOffline * 0.65 - wSleep * 0.7);
 
       // Orbiting sapphire crystal shards & rising particles
       proceduralRig.crystalRingGroup.rotation.y =
-        elapsed * (0.28 + wThink * 0.25 + wSearch * 0.22) + currentRotOffset;
+        elapsed * (0.28 + wThink * 0.25 + wSearch * 0.22 + wWork * 0.3) + currentRotOffset;
       proceduralRig.crystalRingGroup.children.forEach((shard, idx) => {
         shard.rotation.y += delta * (0.7 + idx * 0.08) * ringSpeedMult;
         shard.position.y += Math.sin(elapsed * 1.8 + idx) * delta * (0.06 + wThink * 0.06);
       });
       proceduralRig.particlePoints.rotation.y = -elapsed * (0.14 + wSearch * 0.18 + wThink * 0.16);
       proceduralRig.particleMat.color.copy(activeCoreColor);
-      proceduralRig.particleMat.opacity = Math.max(0.18, 0.72 + smoothAmp * 0.2 - wOffline * 0.45);
+      proceduralRig.particleMat.opacity = Math.max(0.16, 0.72 + smoothAmp * 0.2 - wOffline * 0.45 - wSleep * 0.5);
 
-      // Smooth varied blink curve (double-blink natural feel)
+      // Natural blink + occasional double-blink cadence
       blinkTimer += delta;
       let blinkAmount = 0;
-      if (blinkTimer >= nextBlinkAt) {
-        const bProgress = (blinkTimer - nextBlinkAt) / 0.16;
+      if (wSleep > 0.6) {
+        blinkAmount = 0.85;
+      } else if (blinkTimer >= nextBlinkAt) {
+        const bProgress = (blinkTimer - nextBlinkAt) / 0.14;
         if (bProgress <= 1) {
           blinkAmount = Math.sin(bProgress * Math.PI);
+        } else if (doubleBlinkArmed && bProgress <= 2.15) {
+          if (bProgress >= 1.25) {
+            blinkAmount = Math.sin(((bProgress - 1.25) / 0.9) * Math.PI);
+          }
         } else {
           blinkTimer = 0;
-          nextBlinkAt = 2.6 + ((Math.sin(elapsed * 1.7) + 1) * 0.5) * 2.2;
+          nextBlinkAt = 2.4 + ((Math.sin(elapsed * 1.7) + 1) * 0.5) * 2.4;
+          doubleBlinkArmed = Math.sin(elapsed * 3.1) > 0.35;
         }
       }
 
@@ -1551,39 +1729,43 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           r.rotation.x += delta * (0.14 + wSearch * 0.18) * dir;
         });
       } else if (!hasCustomUploaded && activeVariant === "aeris") {
-        proceduralRig.bodyGroup.rotation.y = currentRotOffset;
+        // Figure-8 breathing/hover weight shift
+        proceduralRig.bodyGroup.rotation.y =
+          currentRotOffset + Math.sin(elapsed * 0.7) * stateParams.swayAmp;
         const hoverRise =
-          Math.sin(elapsed * (1.45 + wListen * 0.45)) * 0.032 +
-          wListen * 0.02 +
+          Math.sin(elapsed * stateParams.hoverSpeed) * stateParams.hoverAmp +
           smoothAmp * 0.024 +
           Math.sin(completionPulse * Math.PI) * 0.025 -
-          wOffline * 0.04;
+          (wOffline + wSleep) * 0.04;
         proceduralRig.bodyGroup.position.y = -0.04 + hoverRise;
+        proceduralRig.bodyGroup.position.x = Math.sin(elapsed * 0.72) * (stateParams.swayAmp * 0.5);
 
-        // Wing breathing, listening lift & expressive speech flutter
+        // Energy Wing Aura + Wing breathing/flutter
         const wingAngle =
-          0.07 * Math.sin(elapsed * (1.55 + wThink * 0.8)) +
-          wListen * 0.08 +
-          wThink * 0.05 +
-          smoothAmp * 0.13 +
-          completionPulse * 0.09 -
-          wOffline * 0.08;
+          stateParams.wingFlutter * Math.sin(elapsed * (1.55 + wThink * 0.8 + wLearn * 0.5)) +
+          stateParams.wingSpread +
+          completionPulse * 0.08;
         proceduralRig.leftWing.rotation.y = 0.26 + wingAngle;
         proceduralRig.rightWing.rotation.y = -0.26 - wingAngle;
+        if (budget.enableWingsGlow) {
+          const auraPulse = 0.18 + Math.sin(elapsed * 3.2) * 0.06 + smoothAmp * 0.24 + wSuccess * 0.18;
+          proceduralRig.leftWingAuraMat.color.copy(activeCoreColor);
+          proceduralRig.rightWingAuraMat.color.copy(activeCoreColor);
+          proceduralRig.leftWingAuraMat.opacity = auraPulse;
+          proceduralRig.rightWingAuraMat.opacity = auraPulse;
+        }
 
-        // Expressive head poise across states (listening attentive tilt, thinking upward glance, speaking nods)
+        // Expressive head poise across all 11 states & 8 expressions
         const targetHeadY =
           Math.sin(elapsed * 0.7) * (0.065 + wSearch * 0.11) +
+          stateParams.headTiltY +
           wError * Math.sin(elapsed * 9.0) * 0.08;
         const targetHeadX =
           Math.sin(elapsed * 1.1) * 0.03 +
-          wListen * 0.045 -
-          wThink * 0.06 -
-          smoothAmp * 0.05 +
-          Math.sin(completionPulse * Math.PI) * 0.09 +
-          wOffline * 0.1;
+          stateParams.headTiltX +
+          Math.sin(completionPulse * Math.PI) * 0.09;
         const targetHeadZ =
-          wListen * 0.075 - wThink * 0.055 + Math.sin(elapsed * 0.85) * 0.025;
+          stateParams.headTiltZ + Math.sin(elapsed * 0.85) * 0.025;
 
         proceduralRig.headGroup.rotation.y = THREE.MathUtils.damp(
           proceduralRig.headGroup.rotation.y,
@@ -1604,53 +1786,60 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           delta
         );
 
-        proceduralRig.haloGroup.rotation.y = elapsed * (0.65 + wThink * 0.8 + smoothAmp * 0.6);
+        proceduralRig.haloGroup.rotation.y = elapsed * (0.65 + wThink * 0.8 + wWork * 0.9 + smoothAmp * 0.6);
         proceduralRig.hairBackGroup.rotation.x =
           Math.sin(elapsed * (1.6 + wThink * 0.6)) * 0.045 + smoothAmp * 0.03;
+        proceduralRig.hairBackGroup.rotation.z =
+          Math.sin(elapsed * 0.72 - 0.5) * 0.035;
 
-        // Conversational right-hand poise & gentle balance gesture
+        // Expressive conversational arm & hand gestures
+        const gestureWave = Math.sin(elapsed * (1.3 + stateParams.gestureEnergy)) * (0.05 + stateParams.gestureEnergy * 0.12);
         proceduralRig.rightArm.rotation.x = THREE.MathUtils.damp(
           proceduralRig.rightArm.rotation.x,
-          -0.08 + Math.sin(elapsed * 1.3) * 0.04 - smoothAmp * 0.18 - wListen * 0.1 + wOffline * 0.12,
+          -0.08 + gestureWave - smoothAmp * 0.22 - wListen * 0.1 - wSuccess * 0.18 + (wOffline + wSleep) * 0.14,
           8,
           delta
         );
         proceduralRig.leftArm.rotation.x = THREE.MathUtils.damp(
           proceduralRig.leftArm.rotation.x,
-          0.04 + Math.cos(elapsed * 1.2) * 0.03 - smoothAmp * 0.07,
+          0.04 + Math.cos(elapsed * 1.2) * (0.03 + stateParams.gestureEnergy * 0.06) - smoothAmp * 0.08,
           8,
           delta
         );
 
-        // Eye luminescence, smooth natural blink & expressive brow lift
+        // Eye luminescence, micro eye saccade, double-blink & facial expression brows
         proceduralRig.eyeMat.color.copy(activeCoreColor).lerp(COLOR_COMPLETE, 0.45);
-        const eyeScaleY = THREE.MathUtils.lerp(
-          1.25 + wListen * 0.08 - wThink * 0.1,
-          0.1,
-          blinkAmount
-        );
+        const eyeBaseY = budget.enableFacialExpressions ? stateParams.eyeScaleY : 1.25;
+        const eyeScaleY = THREE.MathUtils.lerp(eyeBaseY, 0.08, blinkAmount);
         proceduralRig.leftEye.scale.y = eyeScaleY;
         proceduralRig.rightEye.scale.y = eyeScaleY;
 
-        const browLift = wListen * 0.008 + smoothAmp * 0.006 - wThink * 0.004;
-        proceduralRig.leftBrow.position.y = 0.046 + browLift;
-        proceduralRig.rightBrow.position.y = 0.046 + browLift;
-        proceduralRig.leftBrow.rotation.z = Math.PI / 2 + 0.08 + wThink * 0.09 - wListen * 0.05;
-        proceduralRig.rightBrow.rotation.z = Math.PI / 2 - 0.08 - wThink * 0.09 + wListen * 0.05;
+        const saccadeX = Math.sin(elapsed * 1.9) * 0.002 + (wThink > 0.3 ? 0.003 : 0);
+        proceduralRig.leftEye.position.x = -0.056 + saccadeX;
+        proceduralRig.rightEye.position.x = 0.056 + saccadeX;
 
-        // Natural dual-harmonic lip sync synced with live speech amplitude
+        const browOffsetY = budget.enableFacialExpressions ? stateParams.browOffsetY : 0;
+        const browTilt = budget.enableFacialExpressions ? stateParams.browTilt : 0;
+        proceduralRig.leftBrow.position.y = 0.046 + browOffsetY;
+        proceduralRig.rightBrow.position.y = 0.046 + browOffsetY;
+        proceduralRig.leftBrow.rotation.z = Math.PI / 2 + 0.08 + browTilt;
+        proceduralRig.rightBrow.rotation.z = Math.PI / 2 - 0.08 - browTilt;
+
+        // Dual-harmonic lip sync + expression curve
         if (smoothAmp > 0.025) {
           const syllableWave =
             Math.abs(Math.sin(voicePhase)) * 0.72 +
             Math.abs(Math.cos(voicePhase * 1.63)) * 0.28;
           const mouthOpen = 0.45 + syllableWave * smoothAmp * 2.35;
-          const mouthWidth = Math.max(0.76, 1.0 - syllableWave * smoothAmp * 0.24);
+          const mouthWidth = Math.max(0.76, (budget.enableFacialExpressions ? stateParams.mouthWidth : 1) - syllableWave * smoothAmp * 0.24);
           proceduralRig.mouthMesh.scale.set(mouthWidth, mouthOpen, 1);
         } else {
-          proceduralRig.mouthMesh.scale.x = THREE.MathUtils.damp(proceduralRig.mouthMesh.scale.x, 1, 14, delta);
+          const exprWidth = budget.enableFacialExpressions ? stateParams.mouthWidth : 1;
+          const exprCurve = budget.enableFacialExpressions ? Math.max(0.32, 0.45 + Math.abs(stateParams.mouthSmile) * 0.35) : 0.45;
+          proceduralRig.mouthMesh.scale.x = THREE.MathUtils.damp(proceduralRig.mouthMesh.scale.x, exprWidth, 14, delta);
           proceduralRig.mouthMesh.scale.y = THREE.MathUtils.damp(
             proceduralRig.mouthMesh.scale.y,
-            0.45 + completionPulse * 0.25,
+            exprCurve + completionPulse * 0.25,
             14,
             delta
           );
@@ -1658,7 +1847,9 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       } else if (loadedKind === "image") {
         externalGroup.rotation.y = currentRotOffset;
         externalGroup.position.y =
-          Math.sin(elapsed * 1.45) * 0.035 + smoothAmp * 0.022 + Math.sin(completionPulse * Math.PI) * 0.03;
+          Math.sin(elapsed * stateParams.hoverSpeed) * stateParams.hoverAmp +
+          smoothAmp * 0.022 +
+          Math.sin(completionPulse * Math.PI) * 0.03;
         externalGroup.traverse((child) => {
           const m = child as THREE.Mesh;
           if (m.isMesh && m.material instanceof THREE.ShaderMaterial) {
@@ -1672,7 +1863,7 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           VRMHumanBoneName.Chest
         );
         if (chest) {
-          chest.rotation.x = Math.sin(elapsed * 1.6) * 0.025 + wListen * 0.02 - wOffline * 0.04;
+          chest.rotation.x = Math.sin(elapsed * 1.6) * 0.025 + wListen * 0.02 - (wOffline + wSleep) * 0.04;
         }
         const head = activeVrm.humanoid?.getNormalizedBoneNode(
           VRMHumanBoneName.Head
@@ -1680,13 +1871,13 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
         if (head) {
           head.rotation.y =
             Math.sin(elapsed * 0.65) * (0.075 + wSearch * 0.09) +
+            stateParams.headTiltY +
             wError * Math.sin(elapsed * 9.0) * 0.06;
           head.rotation.x =
             Math.sin(elapsed * 1.1) * 0.03 +
-            wListen * 0.04 -
-            wThink * 0.05 +
+            stateParams.headTiltX +
             Math.sin(completionPulse * Math.PI) * 0.07;
-          head.rotation.z = wListen * 0.06 - wThink * 0.045;
+          head.rotation.z = stateParams.headTiltZ;
         }
 
         const em = activeVrm.expressionManager;
@@ -1699,8 +1890,30 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
           em.setValue(VRMExpressionPresetName.Aa, aa);
           em.setValue(VRMExpressionPresetName.Ou, oh);
           em.setValue(VRMExpressionPresetName.Ee, ee);
-          em.setValue(VRMExpressionPresetName.Happy, Math.min(0.55, completionPulse * 0.55));
-          em.setValue(VRMExpressionPresetName.Relaxed, wListen * 0.25 + (1 - wError) * 0.08);
+
+          if (budget.enableFacialExpressions) {
+            em.setValue(
+              VRMExpressionPresetName.Happy,
+              activeExpression === "excited"
+                ? 0.85
+                : activeExpression === "happy"
+                ? 0.55
+                : Math.min(0.55, completionPulse * 0.55)
+            );
+            em.setValue(VRMExpressionPresetName.Sad, activeExpression === "sad" ? 0.65 : 0);
+            em.setValue(
+              VRMExpressionPresetName.Angry,
+              activeExpression === "serious" ? 0.35 : 0
+            );
+            em.setValue(
+              VRMExpressionPresetName.Surprised,
+              activeExpression === "curious" || activeExpression === "confused" ? 0.4 : 0
+            );
+            em.setValue(
+              VRMExpressionPresetName.Relaxed,
+              activeExpression === "normal" ? wListen * 0.25 + 0.1 : 0.05
+            );
+          }
         }
         activeVrm.update(delta);
       } else if (activeMixer) {
@@ -1740,11 +1953,14 @@ export const AerisHologram3D: React.FC<AerisHologram3DProps> = ({
       <div
         ref={mountRef}
         data-testid="aeris-hologram-3d-canvas"
+        data-aether-state={activity}
+        data-expression={resolvedExpression}
+        data-quality={resolvedQualityTier}
         className="h-full w-full cursor-grab active:cursor-grabbing"
         style={{ touchAction: "none" }}
       />
       {contextLost && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#02040a]/90 text-xs text-sky-200">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#02040a]/95 text-xs text-sky-200">
           Restoring 3D hologram context...
         </div>
       )}

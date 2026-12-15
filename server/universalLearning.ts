@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import JSZip from "jszip";
 import { evaluateActionSafety } from "./safetyGuardian.ts";
 
 export type UniversalImplementationStatus =
@@ -899,6 +900,200 @@ export function ingestKnowledgeEntry(params: {
     entry: created,
     action: "created",
     contradictions: detectKnowledgeContradictions(),
+  };
+}
+
+export interface DocumentIngestSummary {
+  filename: string;
+  format: "txt" | "md" | "csv" | "json" | "zip";
+  created: number;
+  updated: number;
+  duplicatesSkipped: number;
+  rejectedEntries: number;
+  ingestedTitles: string[];
+}
+
+function classifyDomainFromText(text: string, fallback = "General Knowledge"): string {
+  const lower = text.toLowerCase();
+  if (/\b(typescript|javascript|python|react|node|sql|api|code|software|algorithm)\b/.test(lower)) {
+    return "Programming & Software Engineering";
+  }
+  if (/\b(ai|machine learning|transformer|neural|llm|token|gradient|deep learning)\b/.test(lower)) {
+    return "Artificial Intelligence & ML";
+  }
+  if (/\b(security|owasp|encryption|tls|vulnerability|crypto|firewall)\b/.test(lower)) {
+    return "Cybersecurity & Networks";
+  }
+  if (/\b(math|algebra|calculus|geometry|probability|bayes|equation|statistics)\b/.test(lower)) {
+    return "Mathematics & Formal Logic";
+  }
+  if (/\b(physics|chemistry|biology|genetics|astronomy|quantum|thermodynamics)\b/.test(lower)) {
+    return "Science & Research";
+  }
+  if (/\b(finance|accounting|economics|revenue|investment|market)\b/.test(lower)) {
+    return "Business & Finance";
+  }
+  return fallback;
+}
+
+export async function ingestStructuredDocument(params: {
+  filename: string;
+  contentText?: string;
+  base64Data?: string;
+  domain?: string;
+  citation?: string;
+  license?: string;
+}): Promise<DocumentIngestSummary> {
+  const cleanName = path.basename(params.filename.trim() || "document.txt");
+  const ext = path.extname(cleanName).toLowerCase();
+  const baseCitation = [
+    params.citation?.trim() || `Imported file: ${cleanName}`,
+    params.license?.trim() ? `License: ${params.license.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  let created = 0;
+  let updated = 0;
+  let duplicatesSkipped = 0;
+  let rejectedEntries = 0;
+  const ingestedTitles: string[] = [];
+
+  const recordTextChunk = (title: string, rawText: string, kind: KnowledgeSourceKind) => {
+    const cleaned = rawText.replace(/\0/g, "").replace(/\s+/g, " ").trim();
+    if (cleaned.length < 15) {
+      rejectedEntries++;
+      return;
+    }
+    const safety = evaluateActionSafety({ action: "knowledge_ingest", prompt: cleaned.slice(0, 500) });
+    if (safety.decision === "blocked") {
+      rejectedEntries++;
+      return;
+    }
+    const domain =
+      params.domain?.trim() || classifyDomainFromText(`${title} ${cleaned}`, "General Knowledge");
+    const res = ingestKnowledgeEntry({
+      title: title.slice(0, 120),
+      domain,
+      sourceKind: kind,
+      level: "intermediate",
+      content: cleaned.slice(0, 3200),
+      citation: baseCitation,
+      verified: false,
+    });
+    if (res.action === "created") {
+      created++;
+      ingestedTitles.push(res.entry.title);
+    } else if (res.action === "updated") {
+      updated++;
+      ingestedTitles.push(res.entry.title);
+    } else {
+      duplicatesSkipped++;
+    }
+  };
+
+  if (ext === ".zip" && params.base64Data) {
+    const buf = Buffer.from(params.base64Data, "base64");
+    if (buf.byteLength > 8 * 1024 * 1024) {
+      throw new Error("ZIP archive exceeds 8 MB ingestion limit.");
+    }
+    const zip = await JSZip.loadAsync(buf);
+    const entries = Object.values(zip.files).slice(0, 40);
+    for (const file of entries) {
+      if (file.dir) continue;
+      const rawEntryName = (
+        (file as unknown as { unsafeOriginalName?: string }).unsafeOriginalName || file.name
+      ).replace(/\\/g, "/");
+      const entryName = file.name.replace(/\\/g, "/");
+      // Guard against Zip-slip path traversal (check both raw un-normalized ZIP header name and normalized name)
+      if (
+        rawEntryName.includes("..") ||
+        entryName.includes("..") ||
+        path.isAbsolute(rawEntryName) ||
+        path.isAbsolute(entryName)
+      ) {
+        rejectedEntries++;
+        continue;
+      }
+      if (!/\.(txt|md|json|csv|ts|tsx|js|py)$/i.test(entryName)) {
+        rejectedEntries++;
+        continue;
+      }
+      const text = await file.async("string");
+      recordTextChunk(
+        `${cleanName} :: ${path.basename(entryName)}`,
+        text,
+        /\.(ts|tsx|js|py)$/i.test(entryName) ? "code" : "documentation"
+      );
+    }
+    return {
+      filename: cleanName,
+      format: "zip",
+      created,
+      updated,
+      duplicatesSkipped,
+      rejectedEntries,
+      ingestedTitles,
+    };
+  }
+
+  const rawText =
+    params.contentText ??
+    (params.base64Data ? Buffer.from(params.base64Data, "base64").toString("utf8") : "");
+  if (!rawText.trim()) {
+    throw new Error("Document content cannot be empty.");
+  }
+
+  if (ext === ".json") {
+    const parsed = JSON.parse(rawText) as unknown;
+    const rows = Array.isArray(parsed) ? parsed.slice(0, 25) : [parsed];
+    rows.forEach((row, idx) => {
+      const obj = typeof row === "object" && row !== null ? (row as Record<string, unknown>) : null;
+      const title =
+        (obj && typeof obj.title === "string" && obj.title) ||
+        `${cleanName} record #${idx + 1}`;
+      const body =
+        (obj && typeof obj.content === "string" && obj.content) ||
+        JSON.stringify(row);
+      recordTextChunk(title, body, "dataset");
+    });
+    return {
+      filename: cleanName,
+      format: "json",
+      created,
+      updated,
+      duplicatesSkipped,
+      rejectedEntries,
+      ingestedTitles,
+    };
+  }
+
+  if (ext === ".csv") {
+    const lines = rawText.split(/\r?\n/).filter((l) => l.trim());
+    const header = lines[0] ?? "columns";
+    const chunkText = `CSV Headers: ${header}. Sample rows: ${lines.slice(1, 25).join(" | ")}`;
+    recordTextChunk(`${cleanName} Dataset`, chunkText, "dataset");
+    return {
+      filename: cleanName,
+      format: "csv",
+      created,
+      updated,
+      duplicatesSkipped,
+      rejectedEntries,
+      ingestedTitles,
+    };
+  }
+
+  const format: DocumentIngestSummary["format"] = ext === ".md" ? "md" : "txt";
+  recordTextChunk(cleanName.replace(/\.[^.]+$/, ""), rawText, "documentation");
+  return {
+    filename: cleanName,
+    format,
+    created,
+    updated,
+    duplicatesSkipped,
+    rejectedEntries,
+    ingestedTitles,
   };
 }
 

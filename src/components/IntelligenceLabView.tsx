@@ -52,6 +52,7 @@ import {
   buildHonestSubsystemTracker,
 } from "../architecture/aetherCapabilities";
 import { performanceManager, QualityPreset } from "../utils/performanceManager";
+import { apiUrl } from "../utils/apiClient";
 
 interface DiscoveredToolItem {
   id: string;
@@ -109,14 +110,20 @@ interface CollectiveResponseView {
 
 interface ResearchReportView {
   query: string;
+  language?: string;
+  subQueries?: string[];
   fetchedAt: number;
   totalSources: number;
   averageReliability: number;
+  confidenceScore?: number;
+  confidenceLabel?: string;
+  freshnessSummary?: string;
   verifiedFindings: Array<{
     claim: string;
     sourceTitle: string;
     url: string;
     reliabilityScore: number;
+    publishedAt?: string;
   }>;
   conflicts: string[];
   knowledgeGaps: string[];
@@ -125,6 +132,7 @@ interface ResearchReportView {
     url: string;
     snippet: string;
     source: string;
+    publishedAt?: string;
     reliabilityScore?: number;
     reliabilityTier?: string;
   }>;
@@ -249,13 +257,79 @@ interface UniversalOverviewView {
   evaluations: PracticeEvalView[];
 }
 
+interface IndependentModelOverviewView {
+  activeVersion: number;
+  activeMetrics: {
+    version: number;
+    epochs: number;
+    trainSamples: number;
+    validationSamples: number;
+    finalTrainLoss: number;
+    trainAccuracy: number;
+    validationAccuracy: number;
+    note: string;
+  };
+  checkpoints: Array<{
+    version: number;
+    createdAt: number;
+    note: string;
+    parameterCount: number;
+    metrics: {
+      validationAccuracy: number;
+      finalTrainLoss: number;
+    };
+  }>;
+  tokenizer: {
+    vocabSize: number;
+    mergeRules: number;
+    sampleVocab: string[];
+  };
+  dataset: {
+    totalEntries: number;
+    deduplicatedCount: number;
+    languages: { en: number; hi: number; hinglish: number };
+  };
+  honestHardwareBoundary: {
+    runningLocallyOnCpu: string[];
+    requiresDedicatedGpuCluster: string[];
+  };
+}
+
+interface CommunicationEvalReportView {
+  ranAt: number;
+  modelVersion: number;
+  totalScenarios: number;
+  passedScenarios: number;
+  overallScore: number;
+  averages: {
+    understandingAccuracy: number;
+    contextRetention: number;
+    naturalness: number;
+    explanationQuality: number;
+  };
+  scenarios: Array<{
+    id: number;
+    scenario: string;
+    prompt: string;
+    passed: boolean;
+    detectedIntent: string;
+    detectedLanguage: string;
+    resolvedTopic: string;
+    responsePreview: string;
+  }>;
+}
+
 interface OptionComparisonItemView {
   title: string;
   url: string;
   source: string;
   summary: string;
   pricingCue: string;
+  freeVsPaidLimits?: string;
   licenseOrOpenSource: string;
+  performanceCue?: string;
+  securityPrivacyCue?: string;
+  maintenanceCue?: string;
   reliabilityScore: number;
   publishedAt?: string;
   pros: string[];
@@ -265,6 +339,8 @@ interface OptionComparisonItemView {
 interface OptionComparisonReportView {
   query: string;
   intent: string;
+  isRecommendationRelevant?: boolean;
+  subQueries?: string[];
   fetchedAt: number;
   options: OptionComparisonItemView[];
   recommendations: {
@@ -406,14 +482,8 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   const [runningResearch, setRunningResearch] = useState(false);
   const [researchReport, setResearchReport] = useState<ResearchReportView | null>(null);
   const [comparingOptions, setComparingOptions] = useState(false);
-  const [deepCompareRead, setDeepCompareRead] = useState(false);
-  const [comparisonReport, setComparisonReport] = useState<OptionComparisonReportView | null>(null);
-  const [searchHistory, setSearchHistory] = useState<SearchHistoryStateView>({
-    enabled: true,
-    items: [],
-  });
-  const [comparingOptions, setComparingOptions] = useState(false);
-  const [deepCompareRead, setDeepCompareRead] = useState(false);
+  const [deepCompareRead, setDeepCompareRead] = useState(true);
+  const [freshSearch, setFreshSearch] = useState(false);
   const [comparisonReport, setComparisonReport] = useState<OptionComparisonReportView | null>(null);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryStateView>({
     enabled: true,
@@ -466,6 +536,14 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   const [evalSubmission, setEvalSubmission] = useState("function solve(n){let a=0,b=1;for(let i=0;i<n;i++)[a,b]=[b,a+b];return a;}");
   const [runningEval, setRunningEval] = useState(false);
 
+  // Independent AETHER Model, Communication Eval & Structured File Ingestion
+  const [modelOverview, setModelOverview] = useState<IndependentModelOverviewView | null>(null);
+  const [trainingModel, setTrainingModel] = useState(false);
+  const [rollingBackModel, setRollingBackModel] = useState(false);
+  const [commEvalReport, setCommEvalReport] = useState<CommunicationEvalReportView | null>(null);
+  const [runningCommEval, setRunningCommEval] = useState(false);
+  const [ingestingFile, setIngestingFile] = useState(false);
+
   // Live Performance Snapshot
   const [perfSnap, setPerfSnap] = useState<PerformanceSnapshot>(() =>
     performanceManager.getSnapshot()
@@ -477,13 +555,15 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
 
   const refreshOverview = useCallback(async () => {
     try {
-      const [overviewRes, skillsRes, healthRes, universalRes, historyRes] = await Promise.allSettled([
-        fetch("/api/intelligence/overview"),
-        fetch("/api/learning/skills"),
-        fetch("/api/system/health"),
-        fetch("/api/learning/universal/overview"),
-        fetch("/api/search/history"),
-      ]);
+      const [overviewRes, skillsRes, healthRes, universalRes, historyRes, modelRes] =
+        await Promise.allSettled([
+          fetch(apiUrl("/api/intelligence/overview")),
+          fetch(apiUrl("/api/learning/skills")),
+          fetch(apiUrl("/api/system/health")),
+          fetch(apiUrl("/api/learning/universal/overview")),
+          fetch(apiUrl("/api/search/history")),
+          fetch(apiUrl("/api/aether/model/overview")),
+        ]);
 
       if (overviewRes.status === "fulfilled") {
         if (!overviewRes.value.ok) throw new Error(`Status ${overviewRes.value.status}`);
@@ -528,6 +608,13 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
             items: Array.isArray(shData.items) ? shData.items : [],
           });
         }
+      }
+
+      if (modelRes.status === "fulfilled" && modelRes.value.ok) {
+        const mData = (await modelRes.value.json()) as IndependentModelOverviewView & {
+          ok?: boolean;
+        };
+        if (mData.ok) setModelOverview(mData);
       }
     } catch (err) {
       setNotice({
@@ -820,10 +907,14 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
     setRunningResearch(true);
     setNotice(null);
     try {
-      const resp = await fetch("/api/intelligence/research", {
+      const resp = await fetch(apiUrl("/api/intelligence/research"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: researchQuery.trim() }),
+        body: JSON.stringify({
+          query: researchQuery.trim(),
+          fresh: freshSearch,
+          deepRead: deepCompareRead,
+        }),
       });
       const data = (await resp.json()) as {
         report?: ResearchReportView;
@@ -849,12 +940,13 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
     setComparingOptions(true);
     setNotice(null);
     try {
-      const resp = await fetch("/api/search/compare", {
+      const resp = await fetch(apiUrl("/api/search/compare"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           query: researchQuery.trim(),
           deepRead: deepCompareRead,
+          fresh: freshSearch,
         }),
       });
       const data = (await resp.json()) as {
@@ -1166,6 +1258,131 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
       });
     } finally {
       setRunningEval(false);
+    }
+  };
+
+  const handleTrainIndependentModel = async () => {
+    setTrainingModel(true);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl("/api/aether/model/train"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ epochs: 45, learningRate: 0.16 }),
+      });
+      const data = (await resp.json()) as {
+        checkpoint?: { version: number; metrics: { validationAccuracy: number; finalTrainLoss: number } };
+        error?: string;
+      };
+      if (!resp.ok || !data.checkpoint) throw new Error(data.error || "Model training failed.");
+      setNotice({
+        type: "ok",
+        text: `Trained AETHER Independent Intent & BPE Model v${data.checkpoint.version} — Validation Accuracy ${data.checkpoint.metrics.validationAccuracy}% (loss ${data.checkpoint.metrics.finalTrainLoss}).`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Independent model training failed.",
+      });
+    } finally {
+      setTrainingModel(false);
+    }
+  };
+
+  const handleRollbackIndependentModel = async (version: number) => {
+    setRollingBackModel(true);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl("/api/aether/model/rollback"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version }),
+      });
+      const data = (await resp.json()) as { activeVersion?: number; error?: string };
+      if (!resp.ok) throw new Error(data.error || "Rollback failed.");
+      setNotice({
+        type: "ok",
+        text: `Rolled back AETHER Independent Model to checkpoint v${data.activeVersion}.`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Rollback failed.",
+      });
+    } finally {
+      setRollingBackModel(false);
+    }
+  };
+
+  const handleRunCommunicationEval = async () => {
+    setRunningCommEval(true);
+    setNotice(null);
+    try {
+      const resp = await fetch(apiUrl("/api/aether/communication/evaluate"), {
+        method: "POST",
+      });
+      const data = (await resp.json()) as {
+        report?: CommunicationEvalReportView;
+        error?: string;
+      };
+      if (!resp.ok || !data.report) throw new Error(data.error || "Evaluation failed.");
+      setCommEvalReport(data.report);
+      setNotice({
+        type: data.report.passedScenarios === data.report.totalScenarios ? "ok" : "error",
+        text: `12-Scenario Communication & Teaching Suite: ${data.report.passedScenarios}/${data.report.totalScenarios} passed (${data.report.overallScore}% avg).`,
+      });
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Communication evaluation failed.",
+      });
+    } finally {
+      setRunningCommEval(false);
+    }
+  };
+
+  const handleIngestStructuredFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIngestingFile(true);
+    setNotice(null);
+    try {
+      const isZip = file.name.toLowerCase().endsWith(".zip");
+      let payload: Record<string, string> = { filename: file.name };
+      if (isZip) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        payload = { filename: file.name, base64Data: btoa(binary) };
+      } else {
+        payload = { filename: file.name, contentText: await file.text() };
+      }
+      const resp = await fetch(apiUrl("/api/learning/universal/ingest-file"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await resp.json()) as {
+        summary?: { created: number; updated: number; duplicatesSkipped: number };
+        error?: string;
+      };
+      if (!resp.ok || !data.summary) throw new Error(data.error || "File ingestion failed.");
+      setNotice({
+        type: "ok",
+        text: `Ingested ${file.name}: ${data.summary.created} created, ${data.summary.updated} updated, ${data.summary.duplicatesSkipped} duplicate(s) skipped.`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "File ingestion failed.",
+      });
+    } finally {
+      setIngestingFile(false);
+      e.target.value = "";
     }
   };
 
@@ -2193,6 +2410,196 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                 ))}
               </div>
             </section>
+
+            {/* Independent AETHER Model Core, BPE Tokenizer, Document/ZIP Ingestion & 12-Scenario Communication Eval */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      AETHER Independent Model &amp; BPE Core
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-neutral-400">
+                      Real CPU-trained subword BPE tokenizer + multinomial softmax intent/style classifier (zero external API required).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={trainingModel}
+                    onClick={() => void handleTrainIndependentModel()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    {trainingModel ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>Train / Fine-Tune Model</span>
+                  </button>
+                </div>
+
+                {modelOverview && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Active Ver</div>
+                        <div className="text-white font-semibold">v{modelOverview.activeVersion}</div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Val Acc</div>
+                        <div className="text-emerald-300 font-semibold">
+                          {modelOverview.activeMetrics.validationAccuracy}%
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">BPE Vocab</div>
+                        <div className="text-white font-semibold">{modelOverview.tokenizer.vocabSize}</div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Corpus Rows</div>
+                        <div className="text-white font-semibold">{modelOverview.dataset.totalEntries}</div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-neutral-400">
+                      Languages: EN ({modelOverview.dataset.languages.en}) · HI ({modelOverview.dataset.languages.hi}) · Hinglish ({modelOverview.dataset.languages.hinglish}) · Train Loss: {modelOverview.activeMetrics.finalTrainLoss}
+                    </div>
+
+                    {modelOverview.checkpoints.length > 1 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-mono uppercase text-neutral-500">
+                          Model Checkpoints (Version &amp; Rollback)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {modelOverview.checkpoints.slice(0, 4).map((cp) => (
+                            <button
+                              key={cp.version}
+                              type="button"
+                              disabled={rollingBackModel || cp.version === modelOverview.activeVersion}
+                              onClick={() => void handleRollbackIndependentModel(cp.version)}
+                              className={`rounded-lg border px-2.5 py-1 text-[11px] font-mono cursor-pointer ${
+                                cp.version === modelOverview.activeVersion
+                                  ? "border-sky-500/50 bg-sky-950/30 text-sky-200"
+                                  : "border-neutral-800 bg-black text-neutral-300 hover:border-neutral-600"
+                              }`}
+                            >
+                              v{cp.version} ({cp.metrics.validationAccuracy}%)
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 border-t border-neutral-800 pt-3">
+                      <a
+                        href={apiUrl("/api/aether/communication/dataset.jsonl?format=all")}
+                        download="aether-communication-sft-dpo.jsonl"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Export Communication SFT/DPO</span>
+                      </a>
+                      <label className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer">
+                        {ingestingFile ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        <span>Import TXT/CSV/JSON/ZIP</span>
+                        <input
+                          type="file"
+                          accept=".txt,.md,.csv,.json,.zip"
+                          onChange={(e) => void handleIngestStructuredFile(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      12-Scenario Human Communication &amp; Teaching Test
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-neutral-400">
+                      Verifies typos, Hinglish, confusion recovery (&ldquo;Bhai samjha nahi&rdquo;), corrections, grammar coaching, and multi-turn context.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningCommEval}
+                    onClick={() => void handleRunCommunicationEval()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    {runningCommEval ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>Run 12 Scenarios</span>
+                  </button>
+                </div>
+
+                {commEvalReport ? (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Passed</div>
+                        <div className="text-emerald-300 font-semibold">
+                          {commEvalReport.passedScenarios}/{commEvalReport.totalScenarios}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Understand</div>
+                        <div className="text-white font-semibold">
+                          {commEvalReport.averages.understandingAccuracy}%
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Context</div>
+                        <div className="text-white font-semibold">
+                          {commEvalReport.averages.contextRetention}%
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Overall</div>
+                        <div className="text-sky-300 font-semibold">{commEvalReport.overallScore}%</div>
+                      </div>
+                    </div>
+                    <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                      {commEvalReport.scenarios.map((sc) => (
+                        <div
+                          key={sc.id}
+                          className="rounded-xl border border-neutral-800 bg-black p-2.5 text-[11px] space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-white">{sc.scenario}</span>
+                            <span
+                              className={`font-mono text-[10px] ${
+                                sc.passed ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {sc.passed ? "PASS" : "FAIL"} · {sc.detectedLanguage}
+                            </span>
+                          </div>
+                          <div className="text-neutral-400 truncate">
+                            Prompt: &ldquo;{sc.prompt}&rdquo;
+                          </div>
+                          <div className="text-neutral-300 line-clamp-2">{sc.responsePreview}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400">
+                    Click &ldquo;Run 12 Scenarios&rdquo; to evaluate AETHER&apos;s independent NLU, multi-turn continuity, confusion recovery, grammar coaching, and adaptive teaching live.
+                  </p>
+                )}
+              </section>
+            </div>
           </div>
         )}
 
@@ -2351,15 +2758,26 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                     <span>Compare Best Options</span>
                   </button>
                 </div>
-                <label className="inline-flex items-center gap-2 text-[11px] text-neutral-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={deepCompareRead}
-                    onChange={(e) => setDeepCompareRead(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-white"
-                  />
-                  <span>Include safe public page excerpt verification (when comparing)</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 text-[11px] text-neutral-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deepCompareRead}
+                      onChange={(e) => setDeepCompareRead(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-white"
+                    />
+                    <span>Read top webpages (extract specs, prices &amp; dates)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-[11px] text-neutral-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={freshSearch}
+                      onChange={(e) => setFreshSearch(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-white"
+                    />
+                    <span>Fresh live search (bypass cache)</span>
+                  </label>
+                </div>
               </form>
 
               {comparisonReport && (
@@ -2368,6 +2786,11 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                     <span>
                       INTENT: {comparisonReport.intent.toUpperCase()} · {comparisonReport.options.length} CANDIDATES
                     </span>
+                    {comparisonReport.subQueries && comparisonReport.subQueries.length > 1 && (
+                      <span className="text-[10px] text-neutral-400">
+                        {comparisonReport.subQueries.length} sub-queries
+                      </span>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(
@@ -2390,7 +2813,10 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-sky-300 uppercase">
                             <span>{label}</span>
-                            <span>{item.reliabilityScore}/100</span>
+                            <span>
+                              {item.reliabilityScore}/100
+                              {item.publishedAt ? ` · ${item.publishedAt}` : ""}
+                            </span>
                           </div>
                           <div className="text-xs font-semibold text-white truncate">
                             {item.title}
@@ -2401,6 +2827,11 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                           <p className="text-[11px] text-neutral-400 line-clamp-2">
                             {item.summary}
                           </p>
+                          {(item.securityPrivacyCue || item.performanceCue) && (
+                            <div className="text-[10px] text-neutral-500 truncate">
+                              {item.performanceCue}
+                            </div>
+                          )}
                         </a>
                       ))}
                   </div>
@@ -2410,10 +2841,23 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
 
               {researchReport && (
                 <div className="space-y-3 border-t border-neutral-800 pt-3">
-                  <div className="text-xs font-mono text-neutral-300 tabular-nums">
-                    {researchReport.totalSources} VERIFIED SOURCES · AVG RELIABILITY{" "}
-                    {researchReport.averageReliability}/100
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-neutral-300 tabular-nums">
+                    <span>
+                      {researchReport.totalSources} VERIFIED SOURCES · AVG RELIABILITY{" "}
+                      {researchReport.averageReliability}/100
+                    </span>
+                    {researchReport.confidenceLabel && (
+                      <span className="text-sky-300">
+                        CONFIDENCE: {researchReport.confidenceLabel.toUpperCase()} ({researchReport.confidenceScore}%)
+                      </span>
+                    )}
                   </div>
+
+                  {researchReport.freshnessSummary && (
+                    <div className="text-[11px] text-neutral-400">
+                      {researchReport.freshnessSummary}
+                    </div>
+                  )}
 
                   {researchReport.knowledgeGaps.length > 0 && (
                     <div className="rounded-xl border border-neutral-700 bg-black p-3 text-[11px] text-neutral-300 space-y-1">
@@ -2447,8 +2891,9 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                           <ExternalLink className="h-3 w-3 shrink-0 text-neutral-400" />
                         </div>
                         <div className="text-[10px] font-mono text-neutral-400 tabular-nums">
-                          {src.source} · Reliability {src.reliabilityScore ?? 60}/100 (
-                          {src.reliabilityTier ?? "standard"})
+                          {src.source}
+                          {src.publishedAt ? ` · ${src.publishedAt}` : ""} · Reliability{" "}
+                          {src.reliabilityScore ?? 60}/100 ({src.reliabilityTier ?? "standard"})
                         </div>
                         <p className="text-[11px] text-neutral-400 line-clamp-2">
                           {src.snippet}

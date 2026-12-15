@@ -5,6 +5,7 @@ import {
   AetherMemoryPreferences,
   AetherNotificationItem,
   AetherWorkflow,
+  AnimationSettingsState,
   AssistantCompanionId,
   ChatAttachment,
   ChatConversation,
@@ -15,13 +16,22 @@ import {
   CoreVisualMode,
   GeneratedImageArtifact,
   GroundingSource,
+  InteractionSettingsState,
   LibraryItem,
   ModelRouterPreference,
+  ProactiveNotificationItem,
   ReasoningMetadata,
   TaskManagerItem,
   UserProfileState,
   VoiceSettingsState,
 } from "./types/aether";
+import {
+  DEFAULT_ANIMATION_SETTINGS,
+  DEFAULT_INTERACTION_SETTINGS,
+  mapActivityAndTextToExpression,
+} from "./utils/aether3dAnimation";
+import { voiceAudioController } from "./utils/voicePlayer";
+import { getActiveVoiceProfile } from "./utils/voiceProfiles";
 import {
   AetherHistoryState,
   buildLocationHash,
@@ -29,6 +39,7 @@ import {
   parseLocationHash,
 } from "./utils/navigationHistory";
 import { createMemoryEntry, syncEntriesWithNotes } from "./architecture/memoryIntelligence";
+import { apiUrl } from "./utils/apiClient";
 import { performanceManager } from "./utils/performanceManager";
 import {
   AetherSafeBackupPayload,
@@ -74,6 +85,16 @@ const CHAT_PROJECTS_STORAGE_KEY = "aether-chat-projects-v1";
 const MODE_STORAGE_KEY = "aether-core-mode-v1";
 const WORKFLOWS_STORAGE_KEY = "aether-workflows-v1";
 const NOTIFICATIONS_STORAGE_KEY = "aether-notifications-v1";
+const INTERACTION_SETTINGS_KEY = "aether-interaction-settings-v1";
+const ANIMATION_SETTINGS_KEY = "aether-animation-settings-v1";
+
+interface BackendInterfaceCommand {
+  isCommand?: boolean;
+  isPureSwitchCommand?: boolean;
+  targetInterface?: "hologram" | "core" | "search";
+  targetCommMode?: "text" | "voice" | "text_voice";
+  targetVoiceResponse?: "auto_speak" | "text_only" | "on_request";
+}
 
 function createEmptyConversation(
   title = "New Conversation",
@@ -130,6 +151,36 @@ export default function App() {
   const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
   const [speechAmplitude, setSpeechAmplitude] = useState(0);
   const [activity, setActivity] = useState<AetherActivityState>("idle");
+  const [interactionSettings, setInteractionSettings] = useState<InteractionSettingsState>(() => {
+    try {
+      const raw = localStorage.getItem(INTERACTION_SETTINGS_KEY);
+      if (raw) {
+        return { ...DEFAULT_INTERACTION_SETTINGS, ...(JSON.parse(raw) as Partial<InteractionSettingsState>) };
+      }
+    } catch {
+      // Ignore storage failure
+    }
+    return { ...DEFAULT_INTERACTION_SETTINGS };
+  });
+  const [animationSettings, setAnimationSettings] = useState<AnimationSettingsState>(() => {
+    try {
+      const raw = localStorage.getItem(ANIMATION_SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AnimationSettingsState>;
+        return {
+          ...DEFAULT_ANIMATION_SETTINGS,
+          ...parsed,
+          effects: {
+            ...DEFAULT_ANIMATION_SETTINGS.effects,
+            ...(parsed.effects ?? {}),
+          },
+        };
+      }
+    } catch {
+      // Ignore storage failure
+    }
+    return { ...DEFAULT_ANIMATION_SETTINGS };
+  });
   const [memoryPrefs, setMemoryPrefs] = useState<AetherMemoryPreferences>(() =>
     aetherMemoryStore.load()
   );
@@ -164,6 +215,11 @@ export default function App() {
     }
     return [];
   });
+  const [proactiveCheckIn, setProactiveCheckIn] = useState<{
+    id: string;
+    title: string;
+    message: string;
+  } | null>(null);
 
   // Chat Projects State
   const [chatProjects, setChatProjects] = useState<ChatProject[]>(() => {
@@ -261,6 +317,7 @@ export default function App() {
       if (page === "dashboard") {
         setChatbotSidebarOpen(false);
         setFloatingOpen(false);
+        setChatbotSearchTick(0);
         setActivePage("dashboard");
         setWorkspaceTab("chat");
         const st = window.history.state as Partial<AetherHistoryState> | null;
@@ -277,6 +334,7 @@ export default function App() {
         setDashboardSettingsOpen(false);
         setFloatingOpen(false);
         setChatbotSidebarOpen(false);
+        setChatbotSearchTick(0);
         setActivePage(page);
         if (page === "chatbot") {
           setWorkspaceTab(targetTab);
@@ -525,6 +583,129 @@ export default function App() {
     []
   );
 
+  // Real Proactive AI Friend SSE Live Push + Service Worker Browser Notification (only when permitted)
+  useEffect(() => {
+    if (
+      typeof navigator !== "undefined" &&
+      "serviceWorker" in navigator &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource(apiUrl("/api/proactive/stream"));
+
+    const ingestProactive = (item: ProactiveNotificationItem, triggerBrowserAlert: boolean) => {
+      if (!item || item.dismissed) return;
+      if (!item.read) {
+        setProactiveCheckIn({
+          id: item.id,
+          title: item.title,
+          message: item.message,
+        });
+      }
+      setNotifications((prev) => {
+        if (prev.some((p) => p.id === item.id)) return prev;
+        return [
+          {
+            id: item.id,
+            title: item.title,
+            detail: item.message,
+            category: "workflow" as const,
+            createdAt: item.createdAt,
+            read: item.read,
+          },
+          ...prev,
+        ].slice(0, 30);
+      });
+
+      if (
+        triggerBrowserAlert &&
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.ready
+            .then((reg) =>
+              reg.showNotification(item.title, {
+                body: item.message,
+                icon: "/assets/aether-logo.svg",
+                tag: item.id,
+              })
+            )
+            .catch(() => {
+              new Notification(item.title, { body: item.message, tag: item.id });
+            });
+        } else {
+          new Notification(item.title, { body: item.message, tag: item.id });
+        }
+      }
+    };
+
+    es.addEventListener("proactive_snapshot", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          notifications?: ProactiveNotificationItem[];
+        };
+        const latestUnread = data.notifications?.find((n) => !n.read && !n.dismissed);
+        if (latestUnread) {
+          ingestProactive(latestUnread, false);
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+
+    es.addEventListener("proactive_notification", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          notification?: ProactiveNotificationItem;
+        };
+        if (data.notification) {
+          ingestProactive(data.notification, true);
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+
+    return () => {
+      es.close();
+    };
+  }, []);
+
+  // Sync projects, pending tasks & preferred language context to AETHER Proactive Engine
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const unfinishedProjects = chatProjects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        progressNote: p.description || undefined,
+        updatedAt: p.updatedAt,
+      }));
+      const pendingTasks = tasks
+        .filter((t) => t.status !== "completed")
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+        }));
+      void fetch(apiUrl("/api/proactive/context"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          preferredLanguage: userProfile.preferredLanguage,
+          unfinishedProjects,
+          pendingTasks,
+          resetIgnoredBackoff: false,
+        }),
+      }).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [chatProjects, tasks, userProfile.preferredLanguage]);
+
   const handleUpdateMemoryPrefs = useCallback(
     (next: AetherMemoryPreferences) => {
       setMemoryPrefs(next);
@@ -586,6 +767,105 @@ export default function App() {
     aetherTaskStore.save([]);
   }, []);
 
+  const handleUpdateInteractionSettings = useCallback(
+    (next: InteractionSettingsState) => {
+      setInteractionSettings(next);
+      try {
+        localStorage.setItem(INTERACTION_SETTINGS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (next.paused) {
+        voiceAudioController.stop(false);
+        setSpeechAmplitude(0);
+        setActivity("sleeping");
+      } else if (activity === "sleeping") {
+        setActivity("waking");
+        window.setTimeout(() => {
+          setActivity((cur) => (cur === "waking" ? "idle" : cur));
+        }, 1200);
+      }
+    },
+    [activity]
+  );
+
+  const handleUpdateAnimationSettings = useCallback(
+    (next: AnimationSettingsState) => {
+      setAnimationSettings(next);
+      try {
+        localStorage.setItem(ANIMATION_SETTINGS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    []
+  );
+
+  const handleInterruptSpeech = useCallback(() => {
+    voiceAudioController.stop(false);
+    setSpeechAmplitude(0);
+    setActivity((cur) => (cur === "speaking" ? "idle" : cur));
+  }, []);
+
+  const applyBackendInterfaceCommand = useCallback(
+    (cmd: BackendInterfaceCommand | undefined) => {
+      if (!cmd || !cmd.isCommand) return;
+      if (cmd.targetInterface === "hologram") {
+        handleChangeCompanion("aeris");
+        navigateTo("dashboard");
+        setInteractionSettings((prev) => ({
+          ...prev,
+          preferredInterface: "hologram",
+        }));
+      } else if (cmd.targetInterface === "core") {
+        handleChangeCompanion("aether");
+        navigateTo("dashboard");
+        setInteractionSettings((prev) => ({
+          ...prev,
+          preferredInterface: "core",
+        }));
+      } else if (cmd.targetInterface === "search") {
+        navigateTo("chatbot", "chat");
+        setInteractionSettings((prev) => ({
+          ...prev,
+          preferredInterface: "search",
+        }));
+      }
+
+      if (cmd.targetCommMode || cmd.targetVoiceResponse) {
+        setInteractionSettings((prev) => {
+          const next: InteractionSettingsState = {
+            ...prev,
+            communicationMode: cmd.targetCommMode ?? prev.communicationMode,
+            voiceResponseMode: cmd.targetVoiceResponse ?? prev.voiceResponseMode,
+            continuousVoiceConversation:
+              cmd.targetCommMode === "voice"
+                ? true
+                : prev.continuousVoiceConversation,
+            micMode:
+              cmd.targetCommMode === "voice" ? "continuous" : prev.micMode,
+          };
+          try {
+            localStorage.setItem(INTERACTION_SETTINGS_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore
+          }
+          return next;
+        });
+        if (cmd.targetVoiceResponse === "text_only") {
+          handleUpdateVoiceSettings({ ...voiceSettings, muted: true });
+        } else if (cmd.targetVoiceResponse === "auto_speak" || cmd.targetCommMode === "voice") {
+          handleUpdateVoiceSettings({
+            ...voiceSettings,
+            muted: false,
+            autoSpeakReplies: true,
+          });
+        }
+      }
+    },
+    [handleChangeCompanion, handleUpdateVoiceSettings, navigateTo, voiceSettings]
+  );
+
   const handleAerisVoiceCommand = useCallback(
     (cmd: AerisCommandType) => {
       setAerisState((prev) => applyAerisCommand(prev, cmd));
@@ -600,15 +880,63 @@ export default function App() {
 
   const handleAppVoiceCommand = useCallback(
     (cmd: AppVoiceCommandType, _rawText?: string) => {
-      if (cmd === "hey_aether") {
+      if (cmd === "hey_aether" || cmd === "switch_core") {
         handleChangeCompanion("aether");
+        navigateTo("dashboard");
+        setInteractionSettings((prev) => ({ ...prev, preferredInterface: "core" }));
         pushNotification("Stage Focused", "AETHER CORE view is now active.", "voice");
-      } else if (cmd === "hey_aeris") {
+      } else if (cmd === "hey_aeris" || cmd === "switch_hologram") {
         handleChangeCompanion("aeris");
+        navigateTo("dashboard");
+        setInteractionSettings((prev) => ({ ...prev, preferredInterface: "hologram" }));
         pushNotification("Stage Focused", "AERIS hologram view is now active.", "voice");
+      } else if (cmd === "switch_search") {
+        navigateTo("chatbot", "chat");
+        setInteractionSettings((prev) => ({ ...prev, preferredInterface: "search" }));
+        pushNotification("Interface Switched", "Search Bar chat is now active.", "voice");
+      } else if (cmd === "start_voice_chat") {
+        handleUpdateInteractionSettings({
+          ...interactionSettings,
+          communicationMode: "voice",
+          voiceResponseMode: "auto_speak",
+          micMode: "continuous",
+          paused: false,
+          continuousVoiceConversation: true,
+        });
+        handleUpdateVoiceSettings({ ...voiceSettings, muted: false, autoSpeakReplies: true });
+      } else if (cmd === "reply_text_only") {
+        handleUpdateInteractionSettings({
+          ...interactionSettings,
+          communicationMode: "text",
+          voiceResponseMode: "text_only",
+        });
+        handleUpdateVoiceSettings({ ...voiceSettings, muted: true });
+        handleInterruptSpeech();
+      } else if (cmd === "reply_speak") {
+        handleUpdateInteractionSettings({
+          ...interactionSettings,
+          communicationMode: "text_voice",
+          voiceResponseMode: "auto_speak",
+        });
+        handleUpdateVoiceSettings({ ...voiceSettings, muted: false, autoSpeakReplies: true });
+      } else if (cmd === "pause_conversation") {
+        handleUpdateInteractionSettings({ ...interactionSettings, paused: true });
+      } else if (cmd === "resume_conversation") {
+        handleUpdateInteractionSettings({ ...interactionSettings, paused: false });
+      } else if (cmd === "interrupt_speech") {
+        handleInterruptSpeech();
       }
     },
-    [handleChangeCompanion, pushNotification]
+    [
+      handleChangeCompanion,
+      handleInterruptSpeech,
+      handleUpdateInteractionSettings,
+      handleUpdateVoiceSettings,
+      interactionSettings,
+      navigateTo,
+      pushNotification,
+      voiceSettings,
+    ]
   );
 
   const handleSaveLibraryItem = useCallback((item: LibraryItem) => {
@@ -821,6 +1149,7 @@ export default function App() {
       let firstTokenRecorded = false;
       let pendingContent = "";
       let pendingThought = "";
+      let accumulatedReply = "";
       let flushRafId = 0;
 
       const patchAssistant = (fn: (m: ChatMessage) => ChatMessage) => {
@@ -859,7 +1188,7 @@ export default function App() {
       };
 
       try {
-        const resp = await fetch("/api/chat", {
+        const resp = await fetch(apiUrl("/api/chat"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
@@ -897,6 +1226,9 @@ export default function App() {
           if (!rawData) return;
           const payload = JSON.parse(rawData) as Record<string, unknown>;
           if (evType === "meta") {
+            if (payload.interfaceCommand && typeof payload.interfaceCommand === "object") {
+              applyBackendInterfaceCommand(payload.interfaceCommand as BackendInterfaceCommand);
+            }
             patchAssistant((m) => ({
               ...m,
               activeProviderName:
@@ -908,9 +1240,8 @@ export default function App() {
                   ? payload.activeModel
                   : m.activeModel,
               detectedLanguage:
-                payload.detectedLanguage === "hi-IN" ||
-                payload.detectedLanguage === "en-IN" ||
-                payload.detectedLanguage === "en-US"
+                typeof payload.detectedLanguage === "string" &&
+                payload.detectedLanguage !== "auto"
                   ? payload.detectedLanguage
                   : m.detectedLanguage,
               enginesUsed: Array.isArray(payload.enginesUsed)
@@ -929,7 +1260,9 @@ export default function App() {
               firstTokenRecorded = true;
               performanceManager.recordTtft(performance.now() - startedPerf);
             }
-            pendingContent += String(payload.text ?? "");
+            const chunkText = String(payload.text ?? "");
+            accumulatedReply += chunkText;
+            pendingContent += chunkText;
             scheduleDeltaFlush();
           } else if (evType === "grounding") {
             const sources = (payload.sources as GroundingSource[]) ?? [];
@@ -1010,12 +1343,17 @@ export default function App() {
         flushPendingDeltas();
         patchAssistant((m) => ({ ...m, isStreaming: false }));
         setIsChatStreaming(false);
-        setActivity("idle");
+        setActivity("success");
+        window.setTimeout(() => {
+          setActivity((cur) => (cur === "success" ? "idle" : cur));
+        }, 1100);
         chatAbortRef.current = null;
       }
+      return accumulatedReply.trim() || null;
     },
     [
       activeCompanion,
+      applyBackendInterfaceCommand,
       chatProjects,
       conversations,
       feedbackEntries,
@@ -1156,7 +1494,7 @@ export default function App() {
       setIsChatStreaming(true);
       setActivity("thinking");
       try {
-        const resp = await fetch("/api/images/generate", {
+        const resp = await fetch(apiUrl("/api/images/generate"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt, aspectRatio: "1:1" }),
@@ -1411,10 +1749,185 @@ export default function App() {
     });
   };
 
-  const handleFloatingQuickAsk = useCallback(
+  // Hydrate & sync unified conversation session across Search Bar <-> AERIS Hologram <-> AETHER Core Orb
+  useEffect(() => {
+    let mounted = true;
+    void fetch(apiUrl("/api/conversation/session"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; session?: Partial<InteractionSettingsState> & { activeInterface?: InteractionSettingsState["preferredInterface"] } } | null) => {
+        if (!mounted || !data?.ok || !data.session) return;
+        const s = data.session;
+        setInteractionSettings((prev) => ({
+          ...prev,
+          preferredInterface: s.activeInterface ?? prev.preferredInterface,
+          communicationMode: s.communicationMode ?? prev.communicationMode,
+          voiceResponseMode: s.voiceResponseMode ?? prev.voiceResponseMode,
+          micMode: s.micMode ?? prev.micMode,
+          paused: typeof s.paused === "boolean" ? s.paused : prev.paused,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isChatStreaming) return;
+    const timer = window.setTimeout(() => {
+      const conv = activeConversation;
+      const payload = {
+        activeInterface: interactionSettings.preferredInterface,
+        communicationMode: interactionSettings.communicationMode,
+        voiceResponseMode: interactionSettings.voiceResponseMode,
+        micMode: interactionSettings.micMode,
+        paused: interactionSettings.paused,
+        activeConversationId: conv.id,
+        activeMessages: conv.messages.slice(-40).map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content.slice(0, 4000),
+          createdAt: m.createdAt,
+        })),
+      };
+      void fetch(apiUrl("/api/conversation/session"), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [activeConversation, interactionSettings, isChatStreaming]);
+
+  // Idle -> Sleeping automatic state transition when dashboard stage is idle
+  useEffect(() => {
+    if (
+      activePage !== "dashboard" ||
+      activity !== "idle" ||
+      isChatStreaming ||
+      animationSettings.sleepTimeoutSec <= 0
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setActivity((cur) => (cur === "idle" ? "sleeping" : cur));
+    }, animationSettings.sleepTimeoutSec * 1000);
+    return () => window.clearTimeout(timer);
+  }, [activePage, activity, animationSettings.sleepTimeoutSec, isChatStreaming]);
+
+  const handleUnifiedStageAsk = useCallback(
+    async (prompt: string): Promise<string | null> => {
+      const clean = prompt.trim();
+      if (!clean || isChatStreaming) return null;
+
+      if (interactionSettings.paused) {
+        handleUpdateInteractionSettings({ ...interactionSettings, paused: false });
+      }
+
+      const conv = activeConversation;
+      const projectForConv = conv.projectId
+        ? chatProjects.find((p) => p.id === conv.projectId) ?? null
+        : null;
+
+      if (memoryPrefs.enabled && memoryPrefs.autoLearn) {
+        const candidate = aetherMemoryStore.extractMemoryCandidate(clean);
+        if (candidate && !memoryPrefs.notes.includes(candidate)) {
+          const newEntry = createMemoryEntry(candidate, { sourceConversationId: conv.id });
+          const updatedEntries = syncEntriesWithNotes({
+            ...memoryPrefs,
+            notes: [candidate, ...memoryPrefs.notes].slice(0, 40),
+            entries: [newEntry, ...(memoryPrefs.entries ?? [])].slice(0, 40),
+          });
+          handleUpdateMemoryPrefs({
+            ...memoryPrefs,
+            notes: updatedEntries.map((e) => e.content),
+            entries: updatedEntries,
+          });
+        }
+      }
+
+      const userMsg: ChatMessage = {
+        id: `${Date.now()}-user`,
+        role: "user",
+        content: clean,
+        createdAt: Date.now(),
+      };
+      const assistantId = `${Date.now()}-ai`;
+      const assistantMsg: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        createdAt: Date.now(),
+        isStreaming: true,
+      };
+      const nextHistory = [...conv.messages, userMsg];
+      const autoTitle =
+        conv.messages.length === 0
+          ? clean.slice(0, 42) + (clean.length > 42 ? "..." : "")
+          : conv.title;
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                title: autoTitle,
+                updatedAt: Date.now(),
+                messages: [...nextHistory, assistantMsg],
+              }
+            : c
+        )
+      );
+
+      const finalReply = await streamIntoConversation(
+        conv.id,
+        nextHistory,
+        assistantId,
+        { deepThinking: false, webSearch: true },
+        projectForConv
+      );
+
+      const shouldAutoSpeak =
+        Boolean(finalReply) &&
+        interactionSettings.voiceResponseMode === "auto_speak" &&
+        interactionSettings.communicationMode !== "text" &&
+        !voiceSettings.muted;
+
+      if (shouldAutoSpeak && finalReply) {
+        const profile = getActiveVoiceProfile(voiceSettings);
+        setActivity("speaking");
+        void voiceAudioController.play({
+          text: finalReply,
+          profile,
+          provider: voiceSettings.provider,
+          muted: false,
+          onAmplitude: setSpeechAmplitude,
+          onDone: () => {
+            setSpeechAmplitude(0);
+            setActivity("idle");
+          },
+        });
+      }
+
+      return finalReply;
+    },
+    [
+      activeConversation,
+      chatProjects,
+      handleUpdateInteractionSettings,
+      handleUpdateMemoryPrefs,
+      interactionSettings,
+      isChatStreaming,
+      memoryPrefs,
+      streamIntoConversation,
+      voiceSettings,
+    ]
+  );
+
+  const handleRunWorkflowHeadless = useCallback(
     async (prompt: string): Promise<string | null> => {
       try {
-        const resp = await fetch("/api/chat", {
+        const resp = await fetch(apiUrl("/api/chat"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1434,7 +1947,6 @@ export default function App() {
         const decoder = new TextDecoder();
         let buffer = "";
         let reply = "";
-        let errText = "";
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -1452,13 +1964,10 @@ export default function App() {
             if (dataStr && evType === "chunk") {
               const payload = JSON.parse(dataStr) as { text?: string };
               reply += payload.text ?? "";
-            } else if (dataStr && evType === "error") {
-              const payload = JSON.parse(dataStr) as { error?: string };
-              if (payload.error) errText = payload.error;
             }
           }
         }
-        return reply.trim() || errText || null;
+        return reply.trim() || null;
       } catch {
         return null;
       }
@@ -1474,7 +1983,7 @@ export default function App() {
 
   const handleRunWorkflow = useCallback(
     async (wf: AetherWorkflow) => {
-      const result = await handleFloatingQuickAsk(wf.prompt);
+      const result = await handleRunWorkflowHeadless(wf.prompt);
       const summary = result
         ? result.slice(0, 180)
         : "Workflow completed without text output.";
@@ -1485,7 +1994,7 @@ export default function App() {
       );
       pushNotification(`Workflow: ${wf.name}`, summary, "workflow");
     },
-    [handleFloatingQuickAsk, pushNotification]
+    [handleRunWorkflowHeadless, pushNotification]
   );
 
   const handleRestoreBackup = useCallback(
@@ -1562,6 +2071,10 @@ export default function App() {
             onSettingsOpenChange={setDashboardSettingsOpen}
             activity={activity}
             onActivityChange={setActivity}
+            expression={mapActivityAndTextToExpression(
+              activity,
+              [...activeConversation.messages].reverse().find((m) => m.role === "assistant")?.content
+            )}
             speechAmplitude={speechAmplitude}
             onSpeechAmplitude={setSpeechAmplitude}
             aerisState={aerisState}
@@ -1570,7 +2083,16 @@ export default function App() {
             onAppVoiceCommand={handleAppVoiceCommand}
             voiceSettings={voiceSettings}
             onUpdateVoiceSettings={handleUpdateVoiceSettings}
-            onQuickAsk={handleFloatingQuickAsk}
+            interactionSettings={interactionSettings}
+            onUpdateInteractionSettings={handleUpdateInteractionSettings}
+            animationSettings={animationSettings}
+            onUpdateAnimationSettings={handleUpdateAnimationSettings}
+            activeMessages={activeConversation.messages}
+            isChatStreaming={isChatStreaming}
+            onQuickAsk={handleUnifiedStageAsk}
+            onInterruptSpeech={handleInterruptSpeech}
+            onClearConversation={() => handleNewConversation()}
+            preferredLanguage={userProfile.preferredLanguage}
           />
         </main>
       )}
@@ -1705,6 +2227,39 @@ export default function App() {
           onDeleteTask={handleDeleteTask}
           onClearTasks={handleClearTasks}
           onRestoreBackup={handleRestoreBackup}
+          proactiveCheckIn={proactiveCheckIn}
+          onDismissProactiveCheckIn={(id) => {
+            setProactiveCheckIn(null);
+            void fetch(apiUrl(`/api/proactive/notifications/${encodeURIComponent(id)}/dismiss`), {
+              method: "POST",
+            }).catch(() => {});
+          }}
+          onAcceptProactiveCheckIn={(id, checkInMsg) => {
+            setProactiveCheckIn(null);
+            void fetch(apiUrl(`/api/proactive/notifications/${encodeURIComponent(id)}/read`), {
+              method: "POST",
+            }).catch(() => {});
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === activeConversation.id
+                  ? {
+                      ...c,
+                      messages: [
+                        ...c.messages,
+                        {
+                          id: `${Date.now()}-proactive-ai`,
+                          role: "assistant" as const,
+                          content: checkInMsg,
+                          activeProviderName: "AERIS Proactive Companion",
+                          createdAt: Date.now(),
+                        },
+                      ],
+                      updatedAt: Date.now(),
+                    }
+                  : c
+              )
+            );
+          }}
         />
       )}
 
@@ -1729,7 +2284,7 @@ export default function App() {
           setFloatingOpen(false);
           navigateTo("chatbot");
         }}
-        onQuickAsk={handleFloatingQuickAsk}
+        onQuickAsk={handleUnifiedStageAsk}
         onAmplitudeChange={setSpeechAmplitude}
         onActivityChange={setActivity}
       />

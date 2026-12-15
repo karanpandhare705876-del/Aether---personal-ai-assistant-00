@@ -1,9 +1,12 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Bell,
   CheckCircle2,
   Download,
   Flag,
   MessageSquare,
+  PauseCircle,
+  Play,
   RotateCcw,
   ShieldCheck,
   ThumbsDown,
@@ -18,6 +21,7 @@ import {
   ChatFeedbackEntry,
   ChatProject,
   LibraryItem,
+  ProactiveFriendSettings,
   TaskManagerItem,
   UserProfileState,
   VoiceSettingsState,
@@ -26,6 +30,7 @@ import {
   AetherSafeBackupPayload,
   aetherFeedbackStore,
 } from "../architecture/aetherCapabilities";
+import { LANGUAGE_OPTIONS } from "../utils/voiceProfiles";
 
 interface DataControlCenterViewProps {
   userProfile: UserProfileState;
@@ -70,6 +75,91 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [newNote, setNewNote] = useState("");
+  const [proactiveSettings, setProactiveSettings] = useState<ProactiveFriendSettings | null>(null);
+  const [proactiveStatusText, setProactiveStatusText] = useState<string>("");
+  const [browserNotifPermission, setBrowserNotifPermission] = useState<string>(() =>
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/proactive/notifications")
+      .then((r) => r.json())
+      .then((data: { ok?: boolean; settings?: ProactiveFriendSettings; lastCheckReason?: string }) => {
+        if (!active) return;
+        if (data.settings) setProactiveSettings(data.settings);
+        if (data.lastCheckReason) setProactiveStatusText(data.lastCheckReason);
+      })
+      .catch(() => {
+        // Ignore offline initial fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateProactive = async (patch: Partial<ProactiveFriendSettings>) => {
+    setProactiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+    try {
+      const resp = await fetch("/api/proactive/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = (await resp.json()) as { ok?: boolean; settings?: ProactiveFriendSettings };
+      if (data.ok && data.settings) {
+        setProactiveSettings(data.settings);
+      }
+    } catch {
+      setNotice("Could not save Proactive Friend settings to server.");
+    }
+  };
+
+  const handleEnableBrowserAlerts = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setNotice("Browser Notification API is not supported in this view.");
+      return;
+    }
+    try {
+      if ("serviceWorker" in navigator) {
+        await navigator.serviceWorker.register("/sw.js");
+      }
+      const perm = await Notification.requestPermission();
+      setBrowserNotifPermission(perm);
+      setNotice(
+        perm === "granted"
+          ? "Browser notifications enabled and Service Worker ready."
+          : `Browser notification permission is '${perm}'. In-app live SSE check-ins remain active.`
+      );
+    } catch {
+      setNotice("Could not register browser notifications in this preview context.");
+    }
+  };
+
+  const handleEvaluateProactiveNow = async () => {
+    try {
+      const resp = await fetch("/api/proactive/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ignoreTimers: true }),
+      });
+      const data = (await resp.json()) as {
+        triggered?: boolean;
+        blockedReason?: string;
+        notification?: { title: string; message: string };
+      };
+      if (data.triggered && data.notification) {
+        setProactiveStatusText(`Sent: ${data.notification.title} — ${data.notification.message}`);
+        setNotice(`Check-in queued: "${data.notification.message}"`);
+      } else {
+        const reason = data.blockedReason || "No check-in eligible right now.";
+        setProactiveStatusText(reason);
+        setNotice(`Check-in paused/blocked: ${reason}`);
+      }
+    } catch {
+      setNotice("Proactive evaluation request failed.");
+    }
+  };
 
   const metrics = useMemo(
     () => aetherFeedbackStore.computeEvaluationMetrics(feedbackEntries),
@@ -239,10 +329,11 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                       }
                       className="w-full min-h-[42px] rounded-xl border border-neutral-800 bg-black px-3 py-2 text-white focus:border-neutral-600 focus:outline-none"
                     >
-                      <option value="auto">Auto (English & Hindi)</option>
-                      <option value="en-IN">English (India)</option>
-                      <option value="hi-IN">Hindi</option>
-                      <option value="en-US">English (US)</option>
+                      {LANGUAGE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.nativeLabel})
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -356,15 +447,6 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                     <span>Export GitHub Source ZIP</span>
                   </a>
 
-                  <a
-                    href="/api/system/export-github.zip"
-                    download="aether-github-source.zip"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export GitHub Source ZIP</span>
-                  </a>
-
                   <label className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     <span>Restore Backup</span>
@@ -390,6 +472,246 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                 </div>
               </div>
             </section>
+
+            {/* Proactive AI Friend & Notification Engine (12 User Controls) */}
+            {proactiveSettings && (
+              <section className="lg:col-span-2 rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-white flex items-center gap-2">
+                      <Bell className="h-4 w-4 text-sky-400" />
+                      <span>Proactive AI Friend &amp; Notifications</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-neutral-400">
+                      Control when AERIS &amp; AETHER initiate friendly check-ins, project follow-ups, task reminders, and quiet hours.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleEnableBrowserAlerts()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs text-neutral-200 hover:border-sky-500/60 cursor-pointer"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-sky-400" />
+                      <span>
+                        Browser Alerts:{" "}
+                        {browserNotifPermission === "granted"
+                          ? "Allowed"
+                          : browserNotifPermission === "denied"
+                          ? "Blocked"
+                          : "Enable"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleEvaluateProactiveNow()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>Evaluate Check-In Now</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Proactive Friend Mode</div>
+                      <div className="text-[11px] text-neutral-400">Allow AERIS to initiate helpful conversations</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.proactiveEnabled}
+                      onChange={(e) => void updateProactive({ proactiveEnabled: e.target.checked })}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Automatic Check-ins</div>
+                      <div className="text-[11px] text-neutral-400">Friendly daily or inactivity greetings</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.autoCheckIns}
+                      onChange={(e) => void updateProactive({ autoCheckIns: e.target.checked })}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Do Not Disturb</div>
+                      <div className="text-[11px] text-neutral-400">Silence all proactive check-ins immediately</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.doNotDisturb}
+                      onChange={(e) => void updateProactive({ doNotDisturb: e.target.checked })}
+                      className="h-4 w-4 accent-rose-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Project Follow-up Alerts</div>
+                      <div className="text-[11px] text-neutral-400">Remind about unfinished projects</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.projectFollowUps}
+                      onChange={(e) => void updateProactive({ projectFollowUps: e.target.checked })}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Learning Reminders</div>
+                      <div className="text-[11px] text-neutral-400">Gentle practice &amp; topic continuation</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.learningReminders}
+                      onChange={(e) => void updateProactive({ learningReminders: e.target.checked })}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between rounded-xl border border-neutral-800 bg-black p-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-white">Task Reminders</div>
+                      <div className="text-[11px] text-neutral-400">Check on pending tasks cleanly</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={proactiveSettings.taskReminders}
+                      onChange={(e) => void updateProactive({ taskReminders: e.target.checked })}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <label className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                    <span className="block text-neutral-400">Daily Schedule Time</span>
+                    <input
+                      type="time"
+                      value={proactiveSettings.dailyScheduleTime}
+                      onChange={(e) => void updateProactive({ dailyScheduleTime: e.target.value })}
+                      className="w-full rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+
+                  <label className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                    <span className="block text-neutral-400">Inactivity Delay (Minutes)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10080}
+                      value={proactiveSettings.inactivityDelayMinutes}
+                      onChange={(e) =>
+                        void updateProactive({
+                          inactivityDelayMinutes: Math.max(1, Number(e.target.value) || 60),
+                        })
+                      }
+                      className="w-full rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-white"
+                    />
+                  </label>
+
+                  <label className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1">
+                    <span className="block text-neutral-400">Notification Frequency</span>
+                    <select
+                      value={proactiveSettings.frequency}
+                      onChange={(e) =>
+                        void updateProactive({
+                          frequency: e.target.value as ProactiveFriendSettings["frequency"],
+                        })
+                      }
+                      className="w-full rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 text-white"
+                    >
+                      <option value="low">Low (Once daily max)</option>
+                      <option value="balanced">Balanced (Every 4h cooldown)</option>
+                      <option value="frequent">Frequent (Every 1h cooldown)</option>
+                    </select>
+                  </label>
+
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1.5">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span className="text-neutral-300 font-medium">Quiet Hours</span>
+                      <input
+                        type="checkbox"
+                        checked={proactiveSettings.quietHoursEnabled}
+                        onChange={(e) =>
+                          void updateProactive({ quietHoursEnabled: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 accent-sky-500"
+                      />
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="time"
+                        value={proactiveSettings.quietHoursStart}
+                        onChange={(e) =>
+                          void updateProactive({ quietHoursStart: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-neutral-800 bg-[#0d0d0f] px-1.5 py-1 text-[11px] text-white"
+                      />
+                      <span className="text-neutral-500">–</span>
+                      <input
+                        type="time"
+                        value={proactiveSettings.quietHoursEnd}
+                        onChange={(e) =>
+                          void updateProactive({ quietHoursEnd: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-neutral-800 bg-[#0d0d0f] px-1.5 py-1 text-[11px] text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-800 pt-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-neutral-400">
+                      <PauseCircle className="h-3.5 w-3.5" />
+                      <span>Pause All:</span>
+                    </span>
+                    {[
+                      { label: "1 Hour", ms: 3600_000 },
+                      { label: "4 Hours", ms: 4 * 3600_000 },
+                      { label: "24 Hours", ms: 24 * 3600_000 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => void updateProactive({ pauseAllUntil: Date.now() + opt.ms })}
+                        className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-600 cursor-pointer"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {proactiveSettings.pauseAllUntil && proactiveSettings.pauseAllUntil > Date.now() && (
+                      <button
+                        type="button"
+                        onClick={() => void updateProactive({ pauseAllUntil: null })}
+                        className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-1 text-[11px] text-amber-200 cursor-pointer"
+                      >
+                        Resume Now
+                      </button>
+                    )}
+                  </div>
+
+                  {proactiveStatusText && (
+                    <span className="text-[11px] text-neutral-400 truncate max-w-md">
+                      {proactiveStatusText}
+                    </span>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         )}
 

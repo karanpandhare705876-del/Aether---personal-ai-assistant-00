@@ -490,18 +490,33 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
         {/* Verified Web Sources */}
         {msg.sources && msg.sources.length > 0 && (
           <div className="mt-3 border-t border-neutral-800 pt-2.5 flex flex-wrap gap-2">
-            {msg.sources.map((src) => (
-              <a
-                key={src.uri}
-                href={src.uri}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white max-w-[260px]"
-              >
-                <span className="truncate">{src.title}</span>
-                <ExternalLink className="h-3 w-3 shrink-0" />
-              </a>
-            ))}
+            {msg.sources.map((src) => {
+              const meta = [src.source, src.publishedAt]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <a
+                  key={src.uri}
+                  href={src.uri}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    src.reliabilityScore
+                      ? `${src.title} (${src.reliabilityTier ?? "Web"} · ${src.reliabilityScore}/100)`
+                      : src.title
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-xs text-neutral-300 hover:border-neutral-600 hover:text-white max-w-[300px]"
+                >
+                  <span className="truncate">{src.title}</span>
+                  {meta && (
+                    <span className="shrink-0 font-mono text-[10px] text-neutral-500">
+                      {meta}
+                    </span>
+                  )}
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              );
+            })}
           </div>
         )}
       </div>
@@ -630,7 +645,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
                 >
                   <Globe className="h-3.5 w-3.5 text-neutral-300" />
-                  <span>Verify with Web</span>
+                  <span>Fresh Web Search</span>
                 </button>
                 <button
                   type="button"

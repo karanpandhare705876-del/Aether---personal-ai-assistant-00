@@ -1,5 +1,11 @@
-import type { WebSearchResult } from "./webSearch.ts";
-import { buildKnowledgeGraph, searchUniversalKnowledge } from "./universalLearning.ts";
+import {
+  isComparisonOrRecommendationQuery,
+  type WebSearchResult,
+} from "./webSearch.ts";
+import {
+  type ConversationTurnInput,
+  generateIndependentCommunicationReply,
+} from "./communicationEngine.ts";
 
 function tryLinearEquation(input: string): string | null {
   const cleaned = input
@@ -202,6 +208,8 @@ function tryUnitConversion(input: string): string | null {
 export interface LocalUtilityOptions {
   voiceIdentity?: string;
   personalityMode?: string;
+  history?: ConversationTurnInput[];
+  manualPreferredLocale?: string;
 }
 
 const IDENTITY_LABELS: Record<string, string> = {
@@ -217,8 +225,8 @@ function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): str
     return `I'm ${name}, powered by AETHER's unified intelligence core. Same memory, tools, and reasoning — what's on your mind?`;
   }
 
-  if (/^(what can you do|kya kar sakte ho|help)\b/i.test(rawLower)) {
-    return "Right now locally I can handle algebra, percentages, math, unit conversions, JSON formatting, word counts, Universal Knowledge DB lookups, and live multi-source web research.";
+  if (/^help\b/i.test(rawLower)) {
+    return "I can help you with questions, learning, programming, research, languages, explanations, and many other tasks. Tell me what you'd like to do!";
   }
 
   if (/^(namaste|kaise ho|kya haal|how are you|sab badhiya|kya chal raha)\b/i.test(rawLower)) {
@@ -276,77 +284,61 @@ export function tryDeterministicLocalUtility(
 
   // 3. Live web search synthesis when web results are available
   if (webResults && webResults.length > 0) {
-    const lines = webResults.slice(0, 5).map(
-      (r, idx) =>
-        `${idx + 1}. **[${r.title}](${r.url})**\n   ${r.snippet}`
-    );
+    const wantsCompare = isComparisonOrRecommendationQuery(prompt);
+    const lines = webResults.slice(0, 6).map((r, idx) => {
+      const metaParts = [
+        r.source,
+        r.publishedAt ? `Date: ${r.publishedAt}` : null,
+        `Reliability: ${r.reliabilityScore ?? 65}/100`,
+      ].filter(Boolean);
+      const detail =
+        r.keyFacts && r.keyFacts.length > 0
+          ? r.keyFacts.slice(0, 2).join(" ")
+          : r.excerpt
+          ? `${r.snippet} — ${r.excerpt.slice(0, 180)}...`
+          : r.snippet;
+      return `${idx + 1}. **[${r.title}](${r.url})** _(${metaParts.join(" · ")})_\n   ${detail}`;
+    });
+
+    const header = wantsCompare
+      ? `Here is multi-source comparison evidence retrieved for **${prompt}**:`
+      : `Here are verified multi-website findings for **${prompt}**:`;
+
+    const sections = [header, "", ...lines];
+    if (wantsCompare && webResults.length >= 2) {
+      const top = webResults[0];
+      const alt = webResults.find(
+        (r) =>
+          r.url !== top.url &&
+          (r.source === "GitHub" ||
+            r.source === "npm" ||
+            r.source === "PyPI" ||
+            /\bfree|open[- ]source\b/i.test(`${r.title} ${r.snippet}`))
+      );
+      sections.push(
+        "",
+        "**Quick Evidence Summary:**",
+        `- **Top Ranked Source:** [${top.title}](${top.url}) (${top.reliabilityTier ?? top.source})`,
+        ...(alt
+          ? [`- **Open-Source / Free Candidate:** [${alt.title}](${alt.url})`]
+          : []),
+        "",
+        "_Connect an online AI provider in Plugins & APIs for deeper natural-language synthesis across these retrieved pages._"
+      );
+    }
+
     return {
       kind: "web",
-      content: [
-        `Here are live web search results for **${prompt}**:`,
-        "",
-        ...lines,
-      ].join("\n"),
+      content: sections.join("\n"),
     };
   }
 
-  // 3b. Local Universal Knowledge DB semantic retrieval + Knowledge Graph cross-linking (offline-capable)
-  const wordCount = prompt.trim().split(/\s+/).length;
-  if (
-    wordCount >= 2 &&
-    !/^(hi|hello|hey|namaste|good morning|good evening|good afternoon)\b/i.test(lower)
-  ) {
-    const kbHits = searchUniversalKnowledge(prompt, 3);
-    const topHit = kbHits[0];
-    if (topHit && topHit.score >= 0.12) {
-      const disclaimer = /medic|health|anatom|pharmac/i.test(topHit.entry.domain)
-        ? "\n\n> *Note: Educational health information only — not medical diagnosis or treatment.*"
-        : /law|legal/i.test(topHit.entry.domain)
-        ? "\n\n> *Note: Educational legal research only — not formal legal counsel.*"
-        : /finance|business|econ|account/i.test(topHit.entry.domain)
-        ? "\n\n> *Note: Educational financial analysis only — not licensed investment or tax advice.*"
-        : "";
-
-      const secondary = kbHits
-        .slice(1)
-        .filter((h) => h.score >= 0.1)
-        .map((h) => `- **${h.entry.title}** (${h.entry.domain}): ${h.entry.content.slice(0, 150)}...`);
-
-      const graph = buildKnowledgeGraph();
-      const linkedIds = graph.edges
-        .filter((e) => e.sourceId === topHit.entry.id || e.targetId === topHit.entry.id)
-        .slice(0, 2)
-        .map((e) => {
-          const otherId = e.sourceId === topHit.entry.id ? e.targetId : e.sourceId;
-          const node = graph.nodes.find((n) => n.id === otherId);
-          return node ? `${node.title} (${node.domain})` : null;
-        })
-        .filter((v): v is string => Boolean(v));
-
-      const sections = [
-        `**${topHit.entry.title}** (${topHit.entry.domain} · ${topHit.entry.verified ? "Verified" : "Unverified"} · v${topHit.entry.version})`,
-        "",
-        topHit.entry.content,
-        "",
-        `**Citation:** ${topHit.entry.citation}${topHit.entry.sourceUrl ? ` (${topHit.entry.sourceUrl})` : ""}`,
-      ];
-
-      if (secondary.length > 0) {
-        sections.push("", "**Related Knowledge:**", ...secondary);
-      }
-      if (linkedIds.length > 0) {
-        sections.push("", `**Connected Domains:** ${linkedIds.join(" · ")}`);
-      }
-
-      return {
-        kind: "utility",
-        content: sections.join("\n") + disclaimer,
-      };
-    }
-  }
-
   // 4. Date / Time
-  if (/\b(date|time|today|day of week|current year)\b/i.test(lower) && prompt.length < 70) {
+  if (
+    /\b(date|time|today|day of week|current year)\b/i.test(lower) &&
+    !/\b(research|news|ai|model|weather|price|compare)\b/i.test(lower) &&
+    prompt.length < 70
+  ) {
     const now = new Date();
     return {
       kind: "utility",
@@ -402,7 +394,7 @@ export function tryDeterministicLocalUtility(
 
   // 6. Natural casual greeting / intro
   if (
-    /^(hi+|hello+|hey+|yo|hii+|namaste|kaise ho|kya haal|how are you|what's up|whats up|good morning|morning|gm|good afternoon|good evening|good night|who are you|tum kaun ho|what can you do|kya kar sakte ho)[?!.,\s]*$/i.test(
+    /^(hi+|hello+|hey+|yo|hii+|namaste|kaise ho|kya haal|how are you|what's up|whats up|good morning|morning|gm|good afternoon|good evening|good night|who are you|tum kaun ho)[?!.,\s]*$/i.test(
       lower
     )
   ) {
@@ -412,7 +404,18 @@ export function tryDeterministicLocalUtility(
     };
   }
 
-  return null;
+  // 7. AETHER Independent Communication, NLU, Adaptive Teaching & Multi-Turn Reply
+  const commReply = generateIndependentCommunicationReply({
+    prompt,
+    history: options?.history,
+    webResults,
+    voiceIdentity: options?.voiceIdentity,
+    manualPreferredLocale: options?.manualPreferredLocale,
+  });
+  return {
+    kind: commReply.usedWeb ? "web" : "utility",
+    content: commReply.content,
+  };
 }
 
 export function generateBuiltinResponse(
@@ -422,5 +425,11 @@ export function generateBuiltinResponse(
 ): string {
   const utility = tryDeterministicLocalUtility(rawPrompt, webResults, options);
   if (utility) return utility.content;
-  return "No online AI model provider is connected yet. Connect an AI key in Plugins & APIs for full conversational responses — local utilities (math, unit conversion, JSON formatting, word count, and live web search) remain active.";
+  return generateIndependentCommunicationReply({
+    prompt: rawPrompt,
+    history: options?.history,
+    webResults,
+    voiceIdentity: options?.voiceIdentity,
+    manualPreferredLocale: options?.manualPreferredLocale,
+  }).content;
 }

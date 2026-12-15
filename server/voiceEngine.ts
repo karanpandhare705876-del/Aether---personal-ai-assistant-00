@@ -3,6 +3,13 @@ import path from "node:path";
 import { getGeminiApiKey, getTtsAiClient } from "./gemini.ts";
 import { getDecryptedSecret, getIntegrationRecord } from "./integrationsVault.ts";
 import { getOpenAiApiKey } from "./aiProviders.ts";
+import {
+  detectTextLanguage,
+  getLanguageDefinition,
+  listSupportedLanguages,
+  mapLanguageCodeToSpeechLocale,
+  type SupportedSpeechLocale,
+} from "./languageEngine.ts";
 
 export type VoiceIdentityId = "mikasa" | "hinata" | "itachi";
 export type VoiceProviderId =
@@ -11,7 +18,7 @@ export type VoiceProviderId =
   | "openai-tts"
   | "elevenlabs"
   | "browser-speech";
-export type VoiceLanguage = "auto" | "en-IN" | "hi-IN" | "en-US";
+export type VoiceLanguage = SupportedSpeechLocale;
 export type VoiceEmotion =
   | "adaptive"
   | "warm"
@@ -114,7 +121,11 @@ function sanitizeProfile(
   incoming?: Partial<PersistedVoiceProfile>
 ): PersistedVoiceProfile {
   const base = DEFAULT_PERSISTED_VOICE_SETTINGS.profiles[id];
-  const validLangs: VoiceLanguage[] = ["auto", "en-IN", "hi-IN", "en-US"];
+  const validLangs = new Set<string>([
+    "auto",
+    "en-US",
+    ...listSupportedLanguages().map((l) => l.speechLocale),
+  ]);
   const validEmotions: VoiceEmotion[] = [
     "adaptive",
     "warm",
@@ -126,6 +137,7 @@ function sanitizeProfile(
   const speed = Number(incoming?.speed ?? base.speed);
   const pitch = Number(incoming?.pitch ?? base.pitch);
   const volume = Number(incoming?.volume ?? base.volume);
+  const incomingLang = typeof incoming?.language === "string" ? incoming.language.trim() : "";
 
   return {
     id,
@@ -135,9 +147,10 @@ function sanitizeProfile(
     speed: Number.isFinite(speed) ? Math.min(1.6, Math.max(0.6, speed)) : base.speed,
     pitch: Number.isFinite(pitch) ? Math.min(1.4, Math.max(0.6, pitch)) : base.pitch,
     volume: Number.isFinite(volume) ? Math.min(1.0, Math.max(0.1, volume)) : base.volume,
-    language: validLangs.includes(incoming?.language as VoiceLanguage)
-      ? (incoming?.language as VoiceLanguage)
-      : base.language,
+    language:
+      incomingLang && (validLangs.has(incomingLang) || /^[a-z]{2,3}(-[A-Z]{2})?$/.test(incomingLang))
+        ? (incomingLang as VoiceLanguage)
+        : base.language,
     emotion: validEmotions.includes(incoming?.emotion as VoiceEmotion)
       ? (incoming?.emotion as VoiceEmotion)
       : base.emotion,
@@ -283,19 +296,12 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
 export function detectLanguage(
   text: string,
   requested: VoiceLanguage = "auto"
-): "en-IN" | "hi-IN" | "en-US" {
-  if (requested !== "auto") return requested;
-  if (/[\u0900-\u097F]/.test(text)) {
-    return "hi-IN";
+): Exclude<SupportedSpeechLocale, "auto"> {
+  if (requested && requested !== "auto") {
+    return requested as Exclude<SupportedSpeechLocale, "auto">;
   }
-  if (
-    /\b(namaste|kaise ho|kya haal|dhanyavaad|shukriya|batao|samjhao|achha|theek hai|mera naam|hindi mein|yaar|bhai|karo|banao|dikhao|chalo|sunao|kyunki|lekin|samajh)\b/i.test(
-      text
-    )
-  ) {
-    return "hi-IN";
-  }
-  return "en-IN";
+  const detectedCode = detectTextLanguage(text);
+  return mapLanguageCodeToSpeechLocale(detectedCode) as Exclude<SupportedSpeechLocale, "auto">;
 }
 
 export function cleanTextForSpeech(raw: string): string {
@@ -316,13 +322,13 @@ export function cleanTextForSpeech(raw: string): string {
 export function shapeSpeechProsody(
   rawText: string,
   identity: VoiceIdentityId,
-  language: "en-IN" | "hi-IN" | "en-US"
+  language: Exclude<SupportedSpeechLocale, "auto">
 ): string {
   const cleaned = cleanTextForSpeech(rawText);
   if (!cleaned) return "";
 
   let shaped = cleaned
-    .replace(/([।?!.])\s+/g, "$1  ")
+    .replace(/([।?!.。！？])\s*/g, "$1  ")
     .replace(/\s*—\s*/g, ", ")
     .replace(/\s*:\s+/g, ": ");
 
@@ -409,17 +415,20 @@ export function getVoiceSystemStatus(): {
 
 export function buildDynamicStyleInstruction(params: {
   descriptor: VoiceIdentityDescriptor;
-  language: "en-IN" | "hi-IN" | "en-US";
+  language: Exclude<SupportedSpeechLocale, "auto">;
   emotion: VoiceEmotion;
   speed: number;
   pitch: number;
 }): string {
+  const langDef = getLanguageDefinition(params.language);
   const langNote =
     params.language === "hi-IN"
       ? "Speak Hindi naturally with authentic warm Indian intonation, soft consonant clarity, and conversational human pauses — never sound stiff or translated."
       : params.language === "en-IN"
       ? "Pronounce Indian English naturally, smoothly, and clearly without exaggerated stereotypes, preserving natural Hinglish names cleanly."
-      : "Speak crisp, natural conversational English with authentic human breathing rhythm.";
+      : params.language === "en-US"
+      ? "Speak crisp, natural conversational English with authentic human breathing rhythm."
+      : `Speak ${langDef.name} (${params.language}) naturally with native prosody, clear pronunciation, and authentic conversational pacing.`;
 
   const emotionNote =
     params.emotion === "adaptive"
@@ -497,7 +506,7 @@ export async function synthesizeVoiceSpeech(params: {
   mimeType: string;
   providerUsed: Exclude<VoiceProviderId, "auto" | "browser-speech">;
   voiceIdentity: VoiceIdentityId;
-  detectedLanguage: "en-IN" | "hi-IN" | "en-US";
+  detectedLanguage: Exclude<SupportedSpeechLocale, "auto">;
   voiceModelTier: "native-ai" | "similar-style" | "custom-voice-model";
 }> {
   const identity = normalizeServerVoiceId(params.voiceIdentity);

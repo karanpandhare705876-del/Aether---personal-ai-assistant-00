@@ -213,7 +213,7 @@ class VoiceAudioController {
 
   private pickBrowserVoice(
     voices: SpeechSynthesisVoice[],
-    lang: "en-IN" | "hi-IN" | "en-US",
+    lang: string,
     voiceType: "Female" | "Male",
     profileName: string
   ): { voice?: SpeechSynthesisVoice; warning?: string } {

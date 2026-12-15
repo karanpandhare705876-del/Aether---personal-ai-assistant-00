@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import fs from "node:fs";
 import path from "node:path";
 import { createServer as createViteServer } from "vite";
 import { type Part } from "@google/genai";
@@ -10,6 +11,7 @@ import {
   compareAndRecommendOptions,
   getSearchHistoryState,
   performLiveWebSearch,
+  readPublicWebpage,
   setSearchHistoryEnabled,
   type WebSearchResult,
 } from "./server/webSearch.ts";
@@ -37,6 +39,7 @@ import {
   updateIntegrationPermissions,
 } from "./server/integrationsVault.ts";
 import {
+  detectLanguage,
   getVoiceSystemStatus,
   loadPersistedVoiceSettings,
   normalizeServerVoiceId,
@@ -49,6 +52,25 @@ import {
   type VoiceLanguage,
   type VoiceProviderId,
 } from "./server/voiceEngine.ts";
+import {
+  getLanguageDefinition,
+  listSupportedLanguages,
+  registerCustomLanguage,
+  type SupportedSpeechLocale,
+} from "./server/languageEngine.ts";
+import {
+  clearProactiveNotifications,
+  dismissProactiveNotification,
+  evaluateProactiveOpportunity,
+  getProactiveSettings,
+  getProactiveSnapshot,
+  markProactiveRead,
+  type ProactiveFriendSettings,
+  recordUserContextSnapshot,
+  startProactiveScheduler,
+  subscribeProactiveEvents,
+  updateProactiveSettings,
+} from "./server/proactiveEngine.ts";
 import {
   discoverConnectedTools,
   INTELLIGENCE_SUBSYSTEMS,
@@ -85,11 +107,23 @@ import {
   exportTrainingDatasetJsonl,
   getUniversalLearningOverview,
   ingestKnowledgeEntry,
+  ingestStructuredDocument,
   registerDynamicDomainOrSkill,
   runIsolatedCodeSandbox,
   runTokenizerAndDatasetPrep,
   searchUniversalKnowledge,
 } from "./server/universalLearning.ts";
+import {
+  addCommunicationTrainingExample,
+  type CommunicationLanguage,
+  type CommunicationRegister,
+  type DialogIntentClass,
+  exportCommunicationDatasetJsonl,
+  getIndependentModelOverview,
+  rollbackIndependentModel,
+  trainIndependentCommunicationModel,
+} from "./server/aetherModelCore.ts";
+import { runCommunicationEvaluationSuite } from "./server/communicationEngine.ts";
 import {
   analyzeMatchDataset,
   fetchPublicGamingStats,
@@ -147,6 +181,10 @@ const IS_PROD = process.env.NODE_ENV === "production";
 interface GroundingSource {
   title: string;
   uri: string;
+  source?: string;
+  publishedAt?: string;
+  reliabilityScore?: number;
+  reliabilityTier?: string;
 }
 
 function writeSse(
@@ -158,9 +196,149 @@ function writeSse(
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+interface SharedSessionSnapshot {
+  activeInterface: "unified" | "search" | "hologram" | "core";
+  communicationMode: "text" | "voice" | "text_voice";
+  voiceResponseMode: "auto_speak" | "text_only" | "on_request";
+  micMode: "push_to_talk" | "continuous" | "disabled";
+  paused: boolean;
+  activeConversationId: string;
+  activeMessages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    createdAt: number;
+  }>;
+  updatedAt: number;
+}
+
+const SHARED_SESSION_FILE = path.resolve(process.cwd(), ".aether-data", "shared-session.json");
+
+function defaultSharedSession(): SharedSessionSnapshot {
+  return {
+    activeInterface: "unified",
+    communicationMode: "text_voice",
+    voiceResponseMode: "auto_speak",
+    micMode: "push_to_talk",
+    paused: false,
+    activeConversationId: "",
+    activeMessages: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function readSharedSession(): SharedSessionSnapshot {
+  try {
+    if (!fs.existsSync(SHARED_SESSION_FILE)) return defaultSharedSession();
+    const raw = JSON.parse(fs.readFileSync(SHARED_SESSION_FILE, "utf8")) as Partial<SharedSessionSnapshot>;
+    return {
+      ...defaultSharedSession(),
+      ...raw,
+      activeMessages: Array.isArray(raw.activeMessages) ? raw.activeMessages.slice(-60) : [],
+    };
+  } catch {
+    return defaultSharedSession();
+  }
+}
+
+function saveSharedSession(patch: Record<string, unknown>): SharedSessionSnapshot {
+  const cur = readSharedSession();
+  const next: SharedSessionSnapshot = { ...cur, updatedAt: Date.now() };
+
+  if (
+    patch.activeInterface === "unified" ||
+    patch.activeInterface === "search" ||
+    patch.activeInterface === "hologram" ||
+    patch.activeInterface === "core"
+  ) {
+    next.activeInterface = patch.activeInterface;
+  }
+  if (
+    patch.communicationMode === "text" ||
+    patch.communicationMode === "voice" ||
+    patch.communicationMode === "text_voice"
+  ) {
+    next.communicationMode = patch.communicationMode;
+  }
+  if (
+    patch.voiceResponseMode === "auto_speak" ||
+    patch.voiceResponseMode === "text_only" ||
+    patch.voiceResponseMode === "on_request"
+  ) {
+    next.voiceResponseMode = patch.voiceResponseMode;
+  }
+  if (
+    patch.micMode === "push_to_talk" ||
+    patch.micMode === "continuous" ||
+    patch.micMode === "disabled"
+  ) {
+    next.micMode = patch.micMode;
+  }
+  if (typeof patch.paused === "boolean") {
+    next.paused = patch.paused;
+  }
+  if (typeof patch.activeConversationId === "string") {
+    next.activeConversationId = patch.activeConversationId.trim().slice(0, 120);
+  }
+  if (Array.isArray(patch.activeMessages)) {
+    next.activeMessages = patch.activeMessages
+      .slice(-60)
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+      .map((m, idx) => ({
+        id: typeof m.id === "string" ? m.id.slice(0, 80) : `msg-${idx}`,
+        role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        content: typeof m.content === "string" ? m.content.slice(0, 16000) : "",
+        createdAt: typeof m.createdAt === "number" && Number.isFinite(m.createdAt) ? m.createdAt : Date.now(),
+      }))
+      .filter((m) => m.content.length > 0);
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(SHARED_SESSION_FILE), { recursive: true });
+    fs.writeFileSync(SHARED_SESSION_FILE, JSON.stringify(next, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } catch {
+    // Ignore read-only environments
+  }
+  return next;
+}
+
 async function createApp(): Promise<express.Express> {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
+
+  // CORS support for Web, Capacitor, and Android APK companion builds
+  const extraOrigins = (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        /^(capacitor|ionic):\/\/localhost$/i.test(origin) ||
+        extraOrigins.includes(origin))
+    ) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET, POST, PUT, DELETE, OPTIONS"
+      );
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization"
+      );
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Health & Provider Status
   app.get("/api/health", (_req, res) => {
@@ -202,15 +380,20 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Live Web Search, Option Comparison & Toggleable History Endpoints
+  // Live Web Search, Safe Webpage Reader, Option Comparison & Toggleable History Endpoints
   app.post("/api/search", async (req, res) => {
     try {
-      const { query } = req.body as { query?: string };
+      const { query, fresh = false } = req.body as {
+        query?: string;
+        fresh?: boolean;
+      };
       if (!query || !query.trim()) {
         res.status(400).json({ error: "Search query is required." });
         return;
       }
-      const data = await runLiveSearchWithSynthesis(query.trim());
+      const data = await runLiveSearchWithSynthesis(query.trim(), {
+        fresh: Boolean(fresh),
+      });
       res.json(data);
     } catch (err) {
       const info = formatFriendlyAiError(err);
@@ -218,11 +401,31 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.post("/api/search/read", async (req, res) => {
+    try {
+      const { url } = req.body as { url?: string };
+      if (!url || !url.trim()) {
+        res.status(400).json({ error: "Public HTTP(S) URL is required." });
+        return;
+      }
+      const page = await readPublicWebpage(url.trim());
+      if (!page.ok) {
+        res.status(400).json({ ok: false, error: page.reason || "Could not read URL." });
+        return;
+      }
+      res.json({ ok: true, page });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to read webpage.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.post("/api/search/compare", async (req, res) => {
     try {
-      const { query, deepRead = false } = req.body as {
+      const { query, deepRead = true, fresh = false } = req.body as {
         query?: string;
         deepRead?: boolean;
+        fresh?: boolean;
       };
       if (!query || !query.trim()) {
         res.status(400).json({ error: "Comparison query is required." });
@@ -230,6 +433,7 @@ async function createApp(): Promise<express.Express> {
       }
       const report = await compareAndRecommendOptions(query.trim(), {
         deepRead: Boolean(deepRead),
+        bypassCache: Boolean(fresh),
       });
       res.json({ ok: true, report });
     } catch (err) {
@@ -319,6 +523,14 @@ async function createApp(): Promise<express.Express> {
         lastUserEntry?.attachments?.some((a) => a.mimeType?.startsWith("image/"))
       );
 
+      const historyTurns = messages
+        .slice(0, -1)
+        .filter((m) => typeof m.content === "string" && m.content.trim())
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
+
       const plan = await orchestrateIntelligenceTurn({
         prompt: lastUserMsg,
         deepThinking,
@@ -335,6 +547,7 @@ async function createApp(): Promise<express.Express> {
         forceOffline,
         voiceIdentity: normalizedVoice,
         activeCompanion,
+        history: historyTurns,
         signal: requestAbort.signal,
       });
 
@@ -356,6 +569,10 @@ async function createApp(): Promise<express.Express> {
         const sources: GroundingSource[] = liveResults.map((r) => ({
           title: r.title,
           uri: r.url,
+          source: r.source,
+          publishedAt: r.publishedAt ?? r.updatedAt,
+          reliabilityScore: r.reliabilityScore,
+          reliabilityTier: r.reliabilityTier,
         }));
         writeSse(res, "grounding", {
           sources,
@@ -370,11 +587,23 @@ async function createApp(): Promise<express.Express> {
 
       const webContextBlock =
         liveResults.length > 0
-          ? `[Live Internet Search Context for this query]\n${liveResults
-              .map(
-                (r, idx) =>
-                  `[${idx + 1}] ${r.title} (${r.source})\nURL: ${r.url}\nSnippet: ${r.snippet}`
-              )
+          ? `[Live Multi-Website Research Context for this query]\n${liveResults
+              .map((r, idx) => {
+                const meta = [
+                  r.source,
+                  r.publishedAt ? `Published/Updated: ${r.publishedAt}` : null,
+                  r.reliabilityScore ? `Reliability: ${r.reliabilityScore}/100` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" | ");
+                const facts =
+                  r.keyFacts && r.keyFacts.length > 0
+                    ? `\nKey Extracted Facts: ${r.keyFacts.slice(0, 2).join(" ")}`
+                    : r.excerpt
+                    ? `\nPage Excerpt: ${r.excerpt.slice(0, 240)}`
+                    : "";
+                return `[${idx + 1}] ${r.title} (${meta})\nURL: ${r.url}\nSnippet: ${r.snippet}${facts}`;
+              })
               .join("\n\n")}`
           : "";
 
@@ -388,8 +617,33 @@ async function createApp(): Promise<express.Express> {
           companion: activeCompanion === "aether" ? "aether" : "aeris",
           thinkingDepth: plan.reasoningMeta.thinkingDepth,
         });
+        recordUserContextSnapshot({
+          lastInteractionAt: Date.now(),
+          preferredLanguage:
+            plan.communicationAnalysis?.language || plan.detectedLanguage,
+          lastTopic: plan.communicationAnalysis?.resolvedTopic,
+          resetIgnoredBackoff: true,
+        });
       } catch {
-        // Non-fatal twin telemetry failure
+        // Non-fatal telemetry/context failure
+      }
+
+      const cmd = plan.communicationAnalysis?.interfaceCommand;
+      if (cmd?.isPureSwitchCommand && cmd.confirmationReply) {
+        writeSse(res, "meta", {
+          providerMode: "offline-builtin",
+          activeProvider: "builtin",
+          activeProviderName: "AETHER Unified Interface Switch",
+          activeModel: plan.selectedModel || "aether-independent-core",
+          detectedLanguage: plan.detectedLanguage,
+          enginesUsed: plan.enginesActivated,
+          reasoningMeta: plan.reasoningMeta,
+          interfaceCommand: cmd,
+        });
+        writeSse(res, "chunk", { text: cmd.confirmationReply });
+        writeSse(res, "done", {});
+        res.end();
+        return;
       }
 
       for (const candidate of plan.candidates) {
@@ -406,6 +660,7 @@ async function createApp(): Promise<express.Express> {
             detectedLanguage: plan.detectedLanguage,
             enginesUsed: plan.enginesActivated,
             reasoningMeta: plan.reasoningMeta,
+            interfaceCommand: cmd,
           });
 
           await executeRoutedChat({
@@ -441,27 +696,35 @@ async function createApp(): Promise<express.Express> {
         }
       }
 
-      // Deterministic utility (math, unit conversion, date, JSON format, greeting) or fetched web results
+      // Deterministic utility & AETHER Independent Communication / Teaching Core
+      const historyForLocal = messages
+        .slice(0, -1)
+        .filter((m) => typeof m.content === "string" && m.content.trim())
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
       const localUtility = tryDeterministicLocalUtility(lastUserMsg, liveResults, {
         voiceIdentity: normalizedVoice,
         personalityMode: userProfile?.personalityMode,
+        manualPreferredLocale: userProfile?.preferredLanguage,
+        history: historyForLocal,
       });
       if (localUtility && (localUtility.kind !== "greeting" || forceOffline || plan.candidates.length === 0)) {
         writeSse(res, "meta", {
           providerMode: liveResults.length > 0 ? "online-web-fallback" : "offline-builtin",
           activeProvider: "builtin",
-          activeProviderName: liveResults.length > 0 ? "Web Search Fallback" : "Local Utility",
-          activeModel: "aether-local",
+          activeProviderName:
+            liveResults.length > 0
+              ? "AETHER Independent Web Core"
+              : "AETHER Independent Core",
+          activeModel: plan.selectedModel || "aether-independent-core",
           detectedLanguage: plan.detectedLanguage,
           enginesUsed: plan.enginesActivated,
           reasoningMeta: plan.reasoningMeta,
+          interfaceCommand: cmd,
         });
         writeSse(res, "chunk", { text: localUtility.content });
-        if (lastRouterError) {
-          writeSse(res, "chunk", {
-            text: `\n\n*Note: Online model (${lastFailedProviderLabel}) was unreachable: ${lastRouterError.message}*`,
-          });
-        }
         writeSse(res, "done", {});
         res.end();
         return;
@@ -686,11 +949,20 @@ async function createApp(): Promise<express.Express> {
 
       res.json(result);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "TTS failed.";
+      const requestedProvider = (req.body as { provider?: string } | undefined)?.provider ?? "auto";
+      if (requestedProvider === "auto") {
+        res.json({
+          ok: false,
+          fallback: "browser-speech",
+          reason: msg,
+        });
+        return;
+      }
       const status =
         typeof (err as { statusCode?: number }).statusCode === "number"
           ? (err as { statusCode: number }).statusCode
           : 500;
-      const msg = err instanceof Error ? err.message : "TTS failed.";
       res.status(status).json({ error: msg });
     }
   });
@@ -723,27 +995,27 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Audio Transcription endpoint (Gemini primary + OpenAI Whisper fallback with Hindi/English/Hinglish detection)
+  // Audio Transcription endpoint (Gemini primary + OpenAI Whisper fallback with 20+ language detection)
   app.post("/api/transcribe", async (req, res) => {
     try {
       const { audioBase64, mimeType = "audio/webm", language = "auto" } = req.body as {
         audioBase64?: string;
         mimeType?: string;
-        language?: "auto" | "en-IN" | "hi-IN" | "en-US";
+        language?: SupportedSpeechLocale;
       };
       if (!audioBase64) {
         res.status(400).json({ error: "Audio payload is required." });
         return;
       }
 
+      const targetHint =
+        language && language !== "auto" ? getLanguageDefinition(language) : null;
+
       if (getGeminiApiKey()) {
         const ai = getAiClient();
-        const langInstruction =
-          language === "hi-IN"
-            ? "The speaker is speaking Hindi (possibly mixed with English technical words). Transcribe Hindi cleanly in Devanagari script and keep English technical words accurate."
-            : language === "en-IN" || language === "en-US"
-            ? "The speaker is speaking English. Transcribe accurately in English."
-            : "Detect the spoken language automatically (English, Hindi in Devanagari, or natural Hinglish). Return only the exact transcribed speech with proper punctuation and no commentary.";
+        const langInstruction = targetHint
+          ? `The speaker is speaking ${targetHint.name} (${targetHint.nativeName}, locale ${targetHint.speechLocale}). Transcribe accurately in the appropriate script (keep English technical terms accurate).`
+          : "Detect the spoken language automatically across English, Hindi, Hinglish, Marathi, Japanese, Korean, Chinese, Spanish, French, German, Arabic, Portuguese, Russian, Italian, Bengali, Tamil, Telugu, Gujarati, Punjabi, Urdu, or other supported languages. Return only the exact transcribed speech with proper punctuation and no commentary.";
         const response = await ai.models.generateContent({
           model: "gemini-3.5-transcribe",
           contents: {
@@ -761,7 +1033,7 @@ async function createApp(): Promise<express.Express> {
           },
         });
         const text = (response.text ?? "").trim();
-        const detectedLanguage = /[\u0900-\u097F]/.test(text) ? "hi-IN" : "en-IN";
+        const detectedLanguage = detectLanguage(text, "auto");
         res.json({ text, detectedLanguage, provider: "gemini-3.5-transcribe" });
         return;
       }
@@ -774,8 +1046,12 @@ async function createApp(): Promise<express.Express> {
         const form = new FormData();
         form.append("file", new Blob([buf], { type: mimeType }), `recording.${ext}`);
         form.append("model", "whisper-1");
-        if (language === "hi-IN") form.append("language", "hi");
-        else if (language === "en-IN" || language === "en-US") form.append("language", "en");
+        if (targetHint) {
+          const iso2 = targetHint.code === "hinglish" ? "hi" : targetHint.code.slice(0, 2);
+          if (/^[a-z]{2}$/i.test(iso2)) {
+            form.append("language", iso2.toLowerCase());
+          }
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 30000);
         try {
@@ -790,7 +1066,7 @@ async function createApp(): Promise<express.Express> {
           }
           const json = (await resp.json()) as { text?: string };
           const text = (json.text ?? "").trim();
-          const detectedLanguage = /[\u0900-\u097F]/.test(text) ? "hi-IN" : "en-IN";
+          const detectedLanguage = detectLanguage(text, "auto");
           res.json({ text, detectedLanguage, provider: "whisper-1" });
           return;
         } finally {
@@ -806,6 +1082,186 @@ async function createApp(): Promise<express.Express> {
       const msg = err instanceof Error ? err.message : "Transcription failed.";
       res.status(500).json({ error: msg });
     }
+  });
+
+  // Unified Conversation Session Sync API (Core Orb <-> Hologram <-> Search Bar)
+  app.get("/api/conversation/session", (_req, res) => {
+    res.json({ ok: true, session: readSharedSession() });
+  });
+
+  app.put("/api/conversation/session", (req, res) => {
+    try {
+      const incoming = (req.body?.session ?? req.body) as Record<string, unknown>;
+      if (!incoming || typeof incoming !== "object") {
+        res.status(400).json({ error: "Session payload object is required." });
+        return;
+      }
+      const session = saveSharedSession(incoming);
+      res.json({ ok: true, session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save session." });
+    }
+  });
+
+  // Multilingual Expandable Registry API
+  app.get("/api/languages", (_req, res) => {
+    res.json({ ok: true, languages: listSupportedLanguages() });
+  });
+
+  app.post("/api/languages", (req, res) => {
+    try {
+      const body = req.body as {
+        code?: string;
+        name?: string;
+        nativeName?: string;
+        speechLocale?: string;
+        scriptFamily?: string;
+        greetingReply?: string;
+        switchConfirmation?: string;
+      };
+      const language = registerCustomLanguage({
+        code: body.code || "",
+        name: body.name || "",
+        nativeName: body.nativeName,
+        speechLocale: body.speechLocale,
+        scriptFamily: body.scriptFamily,
+        greetingReply: body.greetingReply,
+        switchConfirmation: body.switchConfirmation,
+      });
+      res.json({ ok: true, language });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to register language." });
+    }
+  });
+
+  // Proactive AI Friend & Notification Engine API (12 Controls + Real SSE Push + Context Sync)
+  app.get("/api/proactive/settings", (_req, res) => {
+    res.json({ ok: true, settings: getProactiveSettings() });
+  });
+
+  app.put("/api/proactive/settings", (req, res) => {
+    try {
+      const patch = (req.body?.settings ?? req.body) as Partial<ProactiveFriendSettings>;
+      if (!patch || typeof patch !== "object") {
+        res.status(400).json({ error: "Settings object is required." });
+        return;
+      }
+      const settings = updateProactiveSettings(patch);
+      res.json({ ok: true, settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update proactive settings." });
+    }
+  });
+
+  app.get("/api/proactive/notifications", (_req, res) => {
+    const snap = getProactiveSnapshot();
+    res.json({
+      ok: true,
+      ...snap,
+      environmentCapabilities: {
+        backendScheduler: true,
+        liveSsePush: true,
+        serviceWorkerFile: "/sw.js",
+      },
+    });
+  });
+
+  app.post("/api/proactive/context", (req, res) => {
+    try {
+      const body = req.body as {
+        lastInteractionAt?: number;
+        preferredLanguage?: string;
+        lastTopic?: string;
+        unfinishedProjects?: Array<{ id: string; name: string; progressNote?: string; updatedAt?: number }>;
+        pendingTasks?: Array<{ id: string; title: string; dueAt?: number }>;
+        learningGoals?: Array<{ topic: string; level?: "beginner" | "intermediate" | "advanced" }>;
+        resetIgnoredBackoff?: boolean;
+      };
+      const context = recordUserContextSnapshot({
+        lastInteractionAt: body.lastInteractionAt,
+        preferredLanguage: body.preferredLanguage,
+        lastTopic: body.lastTopic,
+        unfinishedProjects: body.unfinishedProjects,
+        pendingTasks: body.pendingTasks,
+        learningGoals: body.learningGoals,
+        resetIgnoredBackoff: body.resetIgnoredBackoff,
+      });
+      res.json({ ok: true, context });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to sync context." });
+    }
+  });
+
+  app.post("/api/proactive/evaluate", (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        ignoreTimers?: boolean;
+        nowMs?: number;
+      };
+      const outcome = evaluateProactiveOpportunity({
+        ignoreTimers: Boolean(body.ignoreTimers),
+        nowMs: typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : undefined,
+        triggerSource: "manual_evaluate",
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Proactive evaluation failed." });
+    }
+  });
+
+  app.post("/api/proactive/notifications/:id/read", (req, res) => {
+    const found = markProactiveRead(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Notification not found." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post("/api/proactive/notifications/:id/dismiss", (req, res) => {
+    const found = dismissProactiveNotification(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Notification not found." });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/proactive/notifications", (_req, res) => {
+    clearProactiveNotifications();
+    res.json({ ok: true });
+  });
+
+  app.get("/api/proactive/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+
+    const snap = getProactiveSnapshot();
+    writeSse(res, "proactive_snapshot", {
+      settings: snap.settings,
+      notifications: snap.notifications,
+      unreadCount: snap.unreadCount,
+      lastCheckReason: snap.lastCheckReason,
+      welcomeBack: snap.welcomeBack,
+    });
+
+    const unsubscribe = subscribeProactiveEvents((event, payload) => {
+      if (!res.writableEnded) {
+        writeSse(res, event, payload);
+      }
+    });
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(": heartbeat\n\n");
+      }
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
   });
 
   // Plugins & Integrations Secure Vault API
@@ -1033,12 +1489,19 @@ async function createApp(): Promise<express.Express> {
 
   app.post("/api/intelligence/research", async (req, res) => {
     try {
-      const { query } = req.body as { query?: string };
+      const { query, fresh = false, deepRead = true } = req.body as {
+        query?: string;
+        fresh?: boolean;
+        deepRead?: boolean;
+      };
       if (!query || !query.trim()) {
         res.status(400).json({ error: "Research query is required." });
         return;
       }
-      const searchRes = await performLiveWebSearch(query.trim());
+      const searchRes = await performLiveWebSearch(query.trim(), {
+        bypassCache: Boolean(fresh),
+        readTopPages: Boolean(deepRead),
+      });
       const report = buildStructuredResearchReport(searchRes);
       res.json({ ok: true, report, cacheHit: searchRes.cacheHit });
     } catch (err) {
@@ -1696,34 +2159,127 @@ async function createApp(): Promise<express.Express> {
     res.send(jsonl);
   });
 
-  app.get("/api/system/export-github.zip", async (_req, res) => {
+  app.post("/api/learning/universal/ingest-file", async (req, res) => {
     try {
-      const { buffer } = await buildFullGithubSourceZipBuffer();
-      res.setHeader("Content-Type", "application/zip");
-      res.setHeader(
-        "Content-Disposition",
-        'attachment; filename="aether-github-source.zip"'
-      );
-      res.send(buffer);
+      const body = req.body as {
+        filename?: string;
+        contentText?: string;
+        base64Data?: string;
+        domain?: string;
+        citation?: string;
+        license?: string;
+      };
+      if (!body.filename) {
+        res.status(400).json({ error: "Filename is required." });
+        return;
+      }
+      const summary = await ingestStructuredDocument({
+        filename: body.filename,
+        contentText: body.contentText,
+        base64Data: body.base64Data,
+        domain: body.domain,
+        citation: body.citation,
+        license: body.license,
+      });
+      res.json({ ok: true, summary });
     } catch (err) {
-      res.status(500).json({
-        error:
-          err instanceof Error ? err.message : "Failed to package GitHub source ZIP.",
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Structured file ingestion failed.",
       });
     }
   });
 
-  app.get("/api/learning/universal/dataset.jsonl", (req, res) => {
-    const modeParam = String(req.query.mode || "all").toLowerCase();
-    const mode =
-      modeParam === "sft" || modeParam === "reasoning" ? modeParam : "all";
-    const jsonl = exportTrainingDatasetJsonl(mode);
+  // Independent AETHER Model, BPE Tokenizer, Communication Training & 12-Scenario Evaluation APIs
+  app.get("/api/aether/model/overview", (_req, res) => {
+    res.json({ ok: true, ...getIndependentModelOverview() });
+  });
+
+  app.post("/api/aether/model/train", (req, res) => {
+    try {
+      const { epochs, learningRate, note } = req.body as {
+        epochs?: number;
+        learningRate?: number;
+        note?: string;
+      };
+      const checkpoint = trainIndependentCommunicationModel({
+        epochs,
+        learningRate,
+        note,
+      });
+      res.json({ ok: true, checkpoint: { version: checkpoint.version, metrics: checkpoint.metrics, note: checkpoint.note } });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Independent model training failed.",
+      });
+    }
+  });
+
+  app.post("/api/aether/model/rollback", (req, res) => {
+    try {
+      const { version } = req.body as { version?: number };
+      if (!Number.isFinite(Number(version))) {
+        res.status(400).json({ error: "Numeric checkpoint version is required." });
+        return;
+      }
+      const checkpoint = rollbackIndependentModel(Number(version));
+      res.json({ ok: true, activeVersion: checkpoint.version, metrics: checkpoint.metrics });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Checkpoint rollback failed.",
+      });
+    }
+  });
+
+  app.post("/api/aether/communication/add-example", (req, res) => {
+    try {
+      const body = req.body as {
+        language?: CommunicationLanguage;
+        register?: CommunicationRegister;
+        intent?: DialogIntentClass;
+        prompt?: string;
+        idealResponse?: string;
+        rejectedRoboticResponse?: string;
+        tags?: string[];
+      };
+      const outcome = addCommunicationTrainingExample({
+        language: body.language || "en",
+        register: body.register || "casual_friendly",
+        intent: body.intent || "explanation_request",
+        prompt: body.prompt || "",
+        idealResponse: body.idealResponse || "",
+        rejectedRoboticResponse: body.rejectedRoboticResponse,
+        tags: body.tags,
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to add communication example.",
+      });
+    }
+  });
+
+  app.get("/api/aether/communication/dataset.jsonl", (req, res) => {
+    const formatParam = String(req.query.format || "all").toLowerCase();
+    const format =
+      formatParam === "sft" || formatParam === "dpo" ? formatParam : "all";
+    const jsonl = exportCommunicationDatasetJsonl(format);
     res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="aether-universal-${mode}.jsonl"`
+      `attachment; filename="aether-communication-${format}.jsonl"`
     );
     res.send(jsonl);
+  });
+
+  app.post("/api/aether/communication/evaluate", (_req, res) => {
+    try {
+      const report = runCommunicationEvaluationSuite();
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Communication evaluation failed.",
+      });
+    }
   });
 
   app.get("/api/system/export-github.zip", async (_req, res) => {
@@ -1769,6 +2325,7 @@ async function createApp(): Promise<express.Express> {
 
   ensureDefaultIdeProject();
   startAutonomousScheduler();
+  startProactiveScheduler();
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), "dist");

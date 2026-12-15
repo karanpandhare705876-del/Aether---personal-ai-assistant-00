@@ -242,20 +242,6 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
       const answer = await onQuickAsk(clean);
       if (answer) {
         setReplyText(answer);
-        const profile = getActiveVoiceProfile(voiceSettings);
-        setIsSpeaking(true);
-        await voiceAudioController.play({
-          text: answer,
-          profile,
-          provider: voiceSettings.provider,
-          muted: voiceSettings.muted,
-          onAmplitude: onAmplitudeChange,
-          onDone: () => {
-            setIsSpeaking(false);
-            onAmplitudeChange(0);
-            onActivityChange("idle");
-          },
-        });
       }
     } finally {
       setBusy(false);
@@ -267,7 +253,7 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
       <div
         style={{ left: pos.x, top: pos.y }}
         onPointerDown={(e) => startDrag("move", e)}
-        className="fixed z-50 flex items-center gap-2 rounded-full border border-neutral-700 bg-black/90 px-3.5 py-2 shadow-2xl backdrop-blur-md cursor-move select-none"
+        className="fixed z-50 flex items-center gap-2 rounded-full border border-neutral-700 bg-black/95 px-3.5 py-2 shadow-2xl cursor-move select-none"
       >
         <span
           className={`h-2.5 w-2.5 rounded-full ${
@@ -297,8 +283,8 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
       style={{ left: pos.x, top: pos.y, width: size.w, height: size.h }}
       className={`fixed z-50 flex flex-col overflow-hidden rounded-2xl border transition-colors shadow-[0_20px_70px_rgba(0,0,0,0.8)] ${
         transparentBg
-          ? "border-sky-400/35 bg-black/35 backdrop-blur-sm"
-          : "border-neutral-800 bg-[#09090b]/95 backdrop-blur-xl"
+          ? "border-sky-400/35 bg-[#050814]/82"
+          : "border-neutral-800 bg-[#09090b]/96"
       }`}
     >
       {/* Drag Handle & Controls */}
@@ -376,7 +362,7 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
           <AetherLogo className="h-28 w-28" animated={activity !== "idle" && activity !== "offline"} />
         </div>
 
-        {isSpeaking && (
+        {(isSpeaking || activity === "speaking") && (
           <button
             type="button"
             onClick={() => {
@@ -385,7 +371,7 @@ export const FloatingAetherWidget: React.FC<FloatingAetherWidgetProps> = ({
               onAmplitudeChange(0);
               onActivityChange("idle");
             }}
-            className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black/85 px-2 py-1 text-[11px] text-white cursor-pointer"
+            className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg border border-neutral-700 bg-black/90 px-2 py-1 text-[11px] text-white cursor-pointer"
           >
             <VolumeX className="h-3 w-3" />
             <span>Stop</span>

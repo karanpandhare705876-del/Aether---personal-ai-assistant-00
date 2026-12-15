@@ -23,7 +23,7 @@ import {
   VoiceProviderStatus,
   VoiceSettingsState,
 } from "../types/aether";
-import { VOICE_IDENTITY_METADATA } from "../utils/voiceProfiles";
+import { LANGUAGE_OPTIONS, VOICE_IDENTITY_METADATA } from "../utils/voiceProfiles";
 import { VoicePlaybackStatus, voiceAudioController } from "../utils/voicePlayer";
 
 interface VoiceSettingsViewProps {
@@ -55,7 +55,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
   const [samplingId, setSamplingId] = useState<VoiceIdentityId | null>(null);
   const [verifyingId, setVerifyingId] = useState<VoiceIdentityId | null>(null);
   const [playbackStatus, setPlaybackStatus] = useState<VoicePlaybackStatus>("idle");
-  const [sampleLang, setSampleLang] = useState<"en" | "hi">("en");
+  const [sampleLang, setSampleLang] = useState<"en" | "hi" | "mr" | "ja">("en");
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [warningNotice, setWarningNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
@@ -112,7 +112,14 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
 
     const meta = VOICE_IDENTITY_METADATA[id];
     const profile = settings.profiles[id];
-    const text = sampleLang === "hi" ? meta.sampleHi : meta.sampleEn;
+    const text =
+      sampleLang === "hi"
+        ? meta.sampleHi
+        : sampleLang === "mr"
+        ? meta.sampleMr
+        : sampleLang === "ja"
+        ? meta.sampleJa
+        : meta.sampleEn;
 
     await voiceAudioController.play({
       text,
@@ -158,7 +165,14 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
         body: JSON.stringify({
           voiceIdentity: id,
           provider: settings.provider,
-          language: sampleLang === "hi" ? "hi-IN" : "en-IN",
+          language:
+            sampleLang === "hi"
+              ? "hi-IN"
+              : sampleLang === "mr"
+              ? "mr-IN"
+              : sampleLang === "ja"
+              ? "ja-JP"
+              : "en-IN",
           customElevenLabsVoiceId: profile.customElevenLabsVoiceId,
         }),
       });
@@ -221,24 +235,25 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center rounded-lg border border-neutral-800 bg-[#060913] p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setSampleLang("en")}
-                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer transition-colors ${
-                  sampleLang === "en" ? "bg-sky-600 text-white" : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                English Sample
-              </button>
-              <button
-                type="button"
-                onClick={() => setSampleLang("hi")}
-                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer transition-colors ${
-                  sampleLang === "hi" ? "bg-sky-600 text-white" : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                Hindi Sample
-              </button>
+              {(
+                [
+                  { id: "en", label: "English" },
+                  { id: "hi", label: "Hindi" },
+                  { id: "mr", label: "मराठी" },
+                  { id: "ja", label: "日本語" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSampleLang(item.id)}
+                  className={`rounded-md px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                    sampleLang === item.id ? "bg-sky-600 text-white" : "text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
 
             <button
@@ -570,10 +585,11 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                       }
                       className="w-full rounded-lg border border-neutral-800 bg-[#060913] px-2.5 py-1.5 text-xs text-neutral-100 focus:border-sky-500 focus:outline-none"
                     >
-                      <option value="auto">Auto (EN / HI)</option>
-                      <option value="en-IN">Indian English</option>
-                      <option value="hi-IN">Hindi</option>
-                      <option value="en-US">US English</option>
+                      {LANGUAGE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.nativeLabel})
+                        </option>
+                      ))}
                     </select>
                   </label>
 
