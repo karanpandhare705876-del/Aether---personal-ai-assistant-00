@@ -4,7 +4,7 @@ import { getGeminiApiKey, getTtsAiClient } from "./gemini.ts";
 import { getDecryptedSecret, getIntegrationRecord } from "./integrationsVault.ts";
 import { getOpenAiApiKey } from "./aiProviders.ts";
 
-export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "mikasa" | "hinata" | "itachi";
 export type VoiceProviderId =
   | "auto"
   | "gemini-tts"
@@ -22,8 +22,8 @@ export type VoiceEmotion =
 
 export interface PersistedVoiceProfile {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER" | "AERIS";
+  name: "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER & AERIS";
   voiceType: "Female" | "Male";
   speed: number;
   pitch: number;
@@ -40,8 +40,6 @@ export interface PersistedVoiceSettings {
   muted: boolean;
   autoSpeakReplies: boolean;
   profiles: {
-    aether: PersistedVoiceProfile;
-    aeris: PersistedVoiceProfile;
     mikasa: PersistedVoiceProfile;
     hinata: PersistedVoiceProfile;
     itachi: PersistedVoiceProfile;
@@ -52,12 +50,10 @@ const DATA_DIR = path.resolve(process.cwd(), ".aether-data");
 const VOICE_SETTINGS_FILE = path.join(DATA_DIR, "voice-settings.json");
 
 export function normalizeServerVoiceId(raw?: string | null): VoiceIdentityId {
-  if (raw === "aether") return "aether";
-  if (raw === "aeris") return "aeris";
-  if (raw === "mikasa") return "mikasa";
+  if (raw === "mikasa" || raw === "aeris") return "mikasa";
   if (raw === "hinata") return "hinata";
-  if (raw === "itachi") return "itachi";
-  return "aether";
+  if (raw === "itachi" || raw === "aether") return "itachi";
+  return "mikasa";
 }
 
 export function sanitizeElevenLabsVoiceId(raw?: string | null): string {
@@ -68,40 +64,16 @@ export function sanitizeElevenLabsVoiceId(raw?: string | null): string {
 }
 
 export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
-  activeVoice: "aether",
+  activeVoice: "mikasa",
   syncWithVisualMode: false,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
   profiles: {
-    aether: {
-      id: "aether",
-      name: "AETHER",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.98,
-      pitch: 0.88,
-      volume: 1.0,
-      language: "auto",
-      emotion: "calm",
-      customElevenLabsVoiceId: "",
-    },
-    aeris: {
-      id: "aeris",
-      name: "AERIS",
-      belongsTo: "AERIS",
-      voiceType: "Female",
-      speed: 1.0,
-      pitch: 1.04,
-      volume: 1.0,
-      language: "auto",
-      emotion: "warm",
-      customElevenLabsVoiceId: "",
-    },
     mikasa: {
       id: "mikasa",
       name: "MIKASA",
-      belongsTo: "AERIS",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.99,
       pitch: 0.97,
@@ -113,7 +85,7 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
     hinata: {
       id: "hinata",
       name: "HINATA",
-      belongsTo: "AERIS",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.96,
       pitch: 1.1,
@@ -125,7 +97,7 @@ export const DEFAULT_PERSISTED_VOICE_SETTINGS: PersistedVoiceSettings = {
     itachi: {
       id: "itachi",
       name: "ITACHI",
-      belongsTo: "AETHER",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Male",
       speed: 0.92,
       pitch: 0.84,
@@ -196,8 +168,6 @@ export function normalizePersistedVoiceSettings(
     muted: Boolean(raw?.muted),
     autoSpeakReplies: Boolean(raw?.autoSpeakReplies),
     profiles: {
-      aether: sanitizeProfile("aether", rawProfiles.aether),
-      aeris: sanitizeProfile("aeris", rawProfiles.aeris),
       mikasa: sanitizeProfile("mikasa", rawProfiles.mikasa),
       hinata: sanitizeProfile("hinata", rawProfiles.hinata),
       itachi: sanitizeProfile("itachi", rawProfiles.itachi),
@@ -232,14 +202,14 @@ export function savePersistedVoiceSettings(
 
 export interface VoiceIdentityDescriptor {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER" | "AERIS";
+  name: "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER & AERIS";
   voiceType: "Female" | "Male";
-  voiceAuthenticity: "native-ai" | "similar-style";
+  voiceAuthenticity: "similar-style";
   authenticityLabel: string;
-  geminiVoice: "Kore" | "Aoede" | "Charon" | "Leda" | "Orus";
-  openaiVoice: "onyx" | "nova" | "sage" | "shimmer" | "ash";
-  openaiLegacyVoice: "onyx" | "nova" | "alloy" | "shimmer" | "echo";
+  geminiVoice: "Aoede" | "Leda" | "Orus";
+  openaiVoice: "sage" | "shimmer" | "ash";
+  openaiLegacyVoice: "alloy" | "shimmer" | "echo";
   elevenLabsVoiceId: string;
   personalitySummary: string;
   baseStylePrompt: string;
@@ -248,50 +218,10 @@ export interface VoiceIdentityDescriptor {
 }
 
 export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> = {
-  aether: {
-    id: "aether",
-    name: "AETHER",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    voiceAuthenticity: "native-ai",
-    authenticityLabel: "Native AETHER Neural Voice",
-    geminiVoice: "Charon",
-    openaiVoice: "onyx",
-    openaiLegacyVoice: "onyx",
-    elevenLabsVoiceId: "pNInz6obpgDQGcFmaJgB",
-    personalitySummary:
-      "Calm, mature, intelligent male partner voice. Resonant analytical clarity with measured pacing across English, Hindi, and Hinglish.",
-    baseStylePrompt:
-      "Calm, mature, intelligent male voice (AETHER CORE primary voice) with warm resonance, clear strategic composure, natural breathing pauses, and authentic Indian English and Hindi pronunciation.",
-    sampleTextEn:
-      "I am AETHER. Unified reasoning, memory, and workspace execution are online and ready.",
-    sampleTextHi:
-      "मैं AETHER हूँ। आपका पूरा इंटेलिजेंस कोर, मेमोरी और वर्कस्पेस सिस्टम तैयार है।",
-  },
-  aeris: {
-    id: "aeris",
-    name: "AERIS",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    voiceAuthenticity: "native-ai",
-    authenticityLabel: "Native AERIS Neural Voice",
-    geminiVoice: "Kore",
-    openaiVoice: "nova",
-    openaiLegacyVoice: "nova",
-    elevenLabsVoiceId: "21m00Tcm4TlvDq8ikWAM",
-    personalitySummary:
-      "Confident, warm, calm, mature female companion voice. Natural human-like cadence tuned for fluent English, Hindi, and Hinglish.",
-    baseStylePrompt:
-      "Confident, warm, calm, mature female voice (AERIS primary companion voice) with expressive clarity, poised warmth, natural conversational pacing, and fluent Indian English and Hindi delivery.",
-    sampleTextEn:
-      "Hi, I am AERIS. Calm, attentive, and powered by AETHER CORE — how can we tackle this today?",
-    sampleTextHi:
-      "नमस्ते, मैं AERIS हूँ। सहज, स्पष्ट और हमेशा आपके साथ — बताइए आज क्या काम शुरू करें?",
-  },
   mikasa: {
     id: "mikasa",
     name: "MIKASA",
-    belongsTo: "AERIS",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
     authenticityLabel: "Similar Vocal Style (Synthesized)",
@@ -311,7 +241,7 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
   hinata: {
     id: "hinata",
     name: "HINATA",
-    belongsTo: "AERIS",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     voiceAuthenticity: "similar-style",
     authenticityLabel: "Similar Vocal Style (Synthesized)",
@@ -331,7 +261,7 @@ export const VOICE_IDENTITIES: Record<VoiceIdentityId, VoiceIdentityDescriptor> 
   itachi: {
     id: "itachi",
     name: "ITACHI",
-    belongsTo: "AETHER",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Male",
     voiceAuthenticity: "similar-style",
     authenticityLabel: "Similar Vocal Style (Synthesized)",
@@ -470,8 +400,6 @@ export function getVoiceSystemStatus(): {
       },
     ],
     identities: [
-      VOICE_IDENTITIES.aether,
-      VOICE_IDENTITIES.aeris,
       VOICE_IDENTITIES.mikasa,
       VOICE_IDENTITIES.hinata,
       VOICE_IDENTITIES.itachi,

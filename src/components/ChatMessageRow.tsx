@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -9,10 +9,11 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Globe,
   Loader2,
+  MoreVertical,
   Music,
   Pause,
-  Pencil,
   Play,
   Plug,
   RotateCw,
@@ -66,11 +67,12 @@ export interface ChatMessageRowProps {
   onToggleDislikePicker: (msgId: string) => void;
   onCloseDislikePicker: () => void;
   onOpenIntegrations: () => void;
+  onLongPressMessage: (msg: ChatMessage, clientX: number, clientY: number) => void;
 }
 
 const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   msg,
-  activeCompanion,
+  activeCompanion: _activeCompanion,
   isConversationStreaming,
   deepThinking,
   isSpeakingThis,
@@ -89,16 +91,46 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
   onRateMessage,
   onReportMessage,
   onRegenerateResponse,
-  onStartEdit,
+  onStartEdit: _onStartEdit,
   onCancelEdit,
   onSaveEdit,
   onToggleDislikePicker,
   onCloseDislikePicker,
   onOpenIntegrations,
+  onLongPressMessage,
 }) => {
-  const [editingText, setEditingText] = useState(msg.content);
+  const [editingText] = useState(msg.content);
+  const [editDraft, setEditDraft] = useState(msg.content);
   const [dislikeReason, setDislikeReason] = useState("Inaccurate");
   const [dislikeDetails, setDislikeDetails] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setEditDraft(msg.content);
+  }, [msg.content, isEditing]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onOutside = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [moreOpen]);
+
+  const cancelHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdOriginRef.current = null;
+  };
 
   const isUser = msg.role === "user";
 
@@ -109,9 +141,40 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
       }`}
     >
       <div
+        onPointerDown={(e) => {
+          if (isEditing || msg.isStreaming) return;
+          if ((e.target as HTMLElement)?.closest("button, a, textarea, input")) return;
+          const cx = e.clientX;
+          const cy = e.clientY;
+          holdOriginRef.current = { x: cx, y: cy };
+          holdTimerRef.current = window.setTimeout(() => {
+            holdOriginRef.current = null;
+            onLongPressMessage(msg, cx, cy);
+          }, 460);
+        }}
+        onPointerMove={(e) => {
+          if (!holdOriginRef.current) return;
+          if (
+            Math.hypot(
+              e.clientX - holdOriginRef.current.x,
+              e.clientY - holdOriginRef.current.y
+            ) > 10
+          ) {
+            cancelHold();
+          }
+        }}
+        onPointerUp={cancelHold}
+        onPointerCancel={cancelHold}
+        onContextMenu={(e) => {
+          if (isEditing || msg.isStreaming) return;
+          if ((e.target as HTMLElement)?.closest("a")) return;
+          e.preventDefault();
+          cancelHold();
+          onLongPressMessage(msg, e.clientX, e.clientY);
+        }}
         className={
           isUser
-            ? "max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-3 bg-[#262626] border border-neutral-700 text-white select-text"
+            ? "max-w-[82%] sm:max-w-[70%] rounded-[22px] px-4 py-2.5 bg-[#163a9c] text-white select-text shadow-[0_2px_12px_rgba(22,58,156,0.28)]"
             : "w-full max-w-full py-1 text-neutral-100 select-text"
         }
       >
@@ -221,23 +284,23 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
           <div className="space-y-2 min-w-[240px]">
             <textarea
               rows={3}
-              value={editingText}
-              onChange={(e) => setEditingText(e.target.value)}
-              className="w-full rounded-xl border border-neutral-600 bg-black p-2.5 text-sm text-white focus:outline-none"
+              value={editDraft || editingText}
+              onChange={(e) => setEditDraft(e.target.value)}
+              className="w-full rounded-xl border border-white/25 bg-black/50 p-2.5 text-sm text-white focus:outline-none"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={onCancelEdit}
-                className="rounded-lg border border-neutral-700 px-3 py-1 text-xs text-neutral-300 cursor-pointer"
+                className="rounded-lg border border-white/20 px-3 py-1 text-xs text-neutral-200 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={!editingText.trim() || isConversationStreaming}
+                disabled={!editDraft.trim() || isConversationStreaming}
                 onClick={() => {
-                  const nextTxt = editingText.trim();
+                  const nextTxt = editDraft.trim();
                   if (!nextTxt) return;
                   onSaveEdit(msg.id, nextTxt, {
                     deepThinking,
@@ -251,7 +314,7 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
             </div>
           </div>
         ) : isUser ? (
-          <p className="text-sm leading-relaxed whitespace-pre-wrap text-white">
+          <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-white">
             {msg.content}
           </p>
         ) : (
@@ -441,50 +504,63 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
             ))}
           </div>
         )}
-
-        {isUser && (
-          <div className="mt-1.5 text-right text-[10px] font-mono text-neutral-400 tabular-nums">
-            {new Date(msg.createdAt).toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </div>
-        )}
       </div>
 
-      {/* Monochrome Touch-Friendly Action Bar */}
-      {!msg.isStreaming && (msg.content.trim() || msg.error) && (
+      {/* Assistant Monochrome 6-Icon Action Row matching screenshot: Copy, Like, Dislike, Speak, Share, More (⋮) */}
+      {!isUser && !msg.isStreaming && (msg.content.trim() || msg.error) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          {isUser && !isEditing && (
+          {msg.content.trim() && (
             <button
               type="button"
-              title="Edit and resend"
-              aria-label="Edit message"
-              onClick={() => {
-                setEditingText(msg.content);
-                onStartEdit(msg.id, msg.content);
-              }}
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+              title={isCopied ? "Copied" : "Copy"}
+              aria-label={isCopied ? "Copied" : "Copy message"}
+              onClick={() => onCopy(msg.id, msg.content)}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
             >
-              <Pencil className="h-3.5 w-3.5" />
+              {isCopied ? (
+                <Check className="h-[17px] w-[17px] text-emerald-400" />
+              ) : (
+                <Copy className="h-[17px] w-[17px]" />
+              )}
             </button>
           )}
+
+          <button
+            type="button"
+            title="Like response"
+            aria-label="Like response"
+            onClick={() => {
+              onCloseDislikePicker();
+              onRateMessage(msg.id, "like");
+            }}
+            className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
+              msg.feedback === "like"
+                ? "bg-neutral-800 text-white"
+                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            }`}
+          >
+            <ThumbsUp className="h-[17px] w-[17px]" />
+          </button>
+
+          <button
+            type="button"
+            title="Dislike response"
+            aria-label="Dislike response"
+            onClick={() => {
+              setDislikeDetails("");
+              onToggleDislikePicker(msg.id);
+            }}
+            className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
+              msg.feedback === "dislike"
+                ? "bg-neutral-800 text-amber-300"
+                : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+            }`}
+          >
+            <ThumbsDown className="h-[17px] w-[17px]" />
+          </button>
+
           {msg.content.trim() && (
             <>
-              <button
-                type="button"
-                title={isCopied ? "Copied" : "Copy"}
-                aria-label={isCopied ? "Copied" : "Copy message"}
-                onClick={() => onCopy(msg.id, msg.content)}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
-              >
-                {isCopied ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </button>
-
               <button
                 type="button"
                 title={isSpeakingThis ? "Stop playback" : "Read aloud"}
@@ -492,14 +568,14 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                   isSpeakingThis ? "Stop playback" : "Read message aloud"
                 }
                 onClick={() => onToggleVoicePlayback(msg)}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
               >
                 {isLoadingTtsThis ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-white" />
+                  <Loader2 className="h-[17px] w-[17px] animate-spin text-white" />
                 ) : isSpeakingThis ? (
-                  <VolumeX className="h-3.5 w-3.5 text-white" />
+                  <VolumeX className="h-[17px] w-[17px] text-white" />
                 ) : (
-                  <Volume2 className="h-3.5 w-3.5" />
+                  <Volume2 className="h-[17px] w-[17px]" />
                 )}
               </button>
 
@@ -508,65 +584,68 @@ const ChatMessageRowInner: React.FC<ChatMessageRowProps> = ({
                 title="Share"
                 aria-label="Share message"
                 onClick={() => onShare(msg)}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
               >
-                <Share2 className="h-3.5 w-3.5" />
+                <Share2 className="h-[17px] w-[17px]" />
               </button>
             </>
           )}
 
-          {!isUser && (
-            <>
-              <button
-                type="button"
-                title="Like response"
-                aria-label="Like response"
-                onClick={() => {
-                  onCloseDislikePicker();
-                  onRateMessage(msg.id, "like");
-                }}
-                className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
-                  msg.feedback === "like"
-                    ? "bg-neutral-800 text-white"
-                    : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
-                }`}
-              >
-                <ThumbsUp className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                title="Dislike response"
-                aria-label="Dislike response"
-                onClick={() => {
-                  setDislikeDetails("");
-                  onToggleDislikePicker(msg.id);
-                }}
-                className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 transition-colors cursor-pointer ${
-                  msg.feedback === "dislike"
-                    ? "bg-neutral-800 text-amber-300"
-                    : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
-                }`}
-              >
-                <ThumbsDown className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                title="Regenerate"
-                aria-label="Regenerate response"
-                onClick={() =>
-                  onRegenerateResponse(msg.id, {
-                    deepThinking,
-                    webSearch: true,
-                  })
-                }
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-              </button>
-            </>
-          )}
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              title="More options"
+              aria-label="More message actions"
+              onClick={() => setMoreOpen((v) => !v)}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+            >
+              <MoreVertical className="h-[17px] w-[17px]" />
+            </button>
+            {moreOpen && (
+              <div className="absolute left-0 bottom-10 z-30 w-48 rounded-2xl border border-white/10 bg-[#212124] p-1.5 text-xs text-neutral-100 shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onRegenerateResponse(msg.id, {
+                      deepThinking,
+                      webSearch: true,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                >
+                  <RotateCw className="h-3.5 w-3.5 text-neutral-300" />
+                  <span>Regenerate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onRegenerateResponse(msg.id, {
+                      deepThinking: true,
+                      webSearch: true,
+                      forceWebSearch: true,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5 text-neutral-300" />
+                  <span>Verify with Web</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onToggleDislikePicker(msg.id);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>Report issue</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

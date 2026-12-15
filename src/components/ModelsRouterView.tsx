@@ -38,19 +38,6 @@ const AI_PROVIDER_IDS: AiChatProviderId[] = [
   "opensource_llm",
 ];
 
-const AI_PROVIDER_DESCRIPTIONS: Record<AiChatProviderId | "custom_api", string> = {
-  gemini: "Google Gemini models (configured server-side via GEMINI_API_KEY env, supporting deep thinking, audio, PDF & vision).",
-  openai: "OpenAI GPT-4o / o-series models for chat, vision, and reasoning.",
-  anthropic: "Anthropic Claude models for reasoning, PDF analysis, and long-context synthesis.",
-  openrouter: "Unified OpenRouter gateway to dozens of commercial and open-weight models.",
-  groq: "Ultra-low latency LPU inference for Llama, Mixtral, and Qwen open models.",
-  mistral: "Mistral AI flagship models (Mistral Large / Mistral Small).",
-  deepseek: "DeepSeek Chat & Reasoner APIs for deep thinking and logical analysis.",
-  ollama: "Local Ollama daemon (http://127.0.0.1:11434) for offline privacy-preserving LLMs and coding models.",
-  opensource_llm: "Any OpenAI-compatible self-hosted or open-weight HTTPS API endpoint.",
-  custom_api: "Custom external HTTPS REST endpoint with Bearer token authentication.",
-};
-
 const DEFAULT_ENDPOINTS: Partial<Record<AiChatProviderId, string>> = {
   openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
@@ -344,9 +331,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
             <h1 className="font-display text-xl font-semibold text-white">
               AI Models & Smart Router
             </h1>
-            <p className="mt-1 text-xs sm:text-sm text-neutral-400">
-              Connect Gemini, OpenAI, Claude, OpenRouter, Groq, Mistral, DeepSeek, local Ollama, or custom endpoints. Keys stay encrypted on the server.
-            </p>
           </div>
           <button
             type="button"
@@ -367,11 +351,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                 <h2 className="font-display text-sm sm:text-base font-semibold text-white">
                   Active Chat Model Router
                 </h2>
-                <p className="text-xs text-neutral-400">
-                  {routerPref.mode === "locked" && routerPref.provider
-                    ? `Locked strictly to ${routerPref.provider.toUpperCase()} (${routerPref.model || "default"}) — will never silently switch.`
-                    : "Auto selects the best connected & enabled model by task, vision support, and speed."}
-                </p>
               </div>
             </div>
 
@@ -511,9 +490,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
               const isBusy = busyId === item.id;
               const isDiscovering = fetchingModelsId === item.id;
               const discovered = liveModelsMap[item.id] ?? item.availableModels ?? [];
-              const desc =
-                AI_PROVIDER_DESCRIPTIONS[item.id as AiChatProviderId | "custom_api"] ??
-                "External AI provider endpoint.";
 
               return (
                 <div
@@ -526,9 +502,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
                         <h3 className="font-display text-base font-semibold text-white">
                           {item.name}
                         </h3>
-                        <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                          {desc}
-                        </p>
                       </div>
                       <span
                         className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
@@ -773,9 +746,6 @@ export const ModelsRouterView: React.FC<ModelsRouterViewProps> = ({
             <h2 className="font-display text-sm sm:text-base font-semibold text-white">
               Live Model Comparison Matrix
             </h2>
-            <p className="mt-1 text-xs text-neutral-400">
-              Benchmark connected models (Cloud &amp; Ollama) side-by-side on the same prompt and compare latency and output.
-            </p>
           </div>
 
           <form onSubmit={handleRunComparison} className="flex flex-wrap gap-2">

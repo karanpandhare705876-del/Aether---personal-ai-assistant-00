@@ -11,6 +11,7 @@ export const VALID_CHATBOT_TABS: readonly ChatbotWorkspaceTab[] = [
   "integrations",
   "datacenter",
   "hub",
+  "more",
 ];
 
 export interface AetherHistoryState {

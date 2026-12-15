@@ -10,7 +10,8 @@ export type ChatbotWorkspaceTab =
   | "models"
   | "integrations"
   | "datacenter"
-  | "hub";
+  | "hub"
+  | "more";
 
 export type CoreVisualMode = "core" | "hologram";
 
@@ -25,7 +26,7 @@ export type AetherActivityState =
 
 export type AssistantCompanionId = "aether" | "aeris";
 
-export type VoiceIdentityId = "aether" | "aeris" | "mikasa" | "hinata" | "itachi";
+export type VoiceIdentityId = "mikasa" | "hinata" | "itachi";
 
 export type VoiceProviderId =
   | "auto"
@@ -46,8 +47,8 @@ export type VoiceEmotion =
 
 export interface VoiceProfileConfig {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER" | "AERIS";
+  name: "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER & AERIS";
   voiceType: "Female" | "Male";
   speed: number;
   pitch: number;
@@ -256,6 +257,9 @@ export interface ChatConversation {
   id: string;
   title: string;
   projectId?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  locked?: boolean;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;

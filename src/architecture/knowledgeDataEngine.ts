@@ -66,7 +66,7 @@ export const AETHER_5_PILLARS: PillarSpec[] = [
     title: "5. Presence Pillar",
     engines: [
       "Unified AETHER & AERIS Companion Surface",
-      "Voice & Character Profiles (AETHER, AERIS, MIKASA, HINATA, ITACHI)",
+      "Voice & Character Profiles (MIKASA, HINATA, ITACHI)",
       "AETHER Energy Core & Spatial Stage",
       "Personal Assistant Schedules & Device Registry",
     ],

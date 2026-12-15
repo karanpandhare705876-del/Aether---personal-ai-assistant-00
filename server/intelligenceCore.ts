@@ -22,6 +22,7 @@ import {
   type VoiceIdentityId,
 } from "./voiceEngine.ts";
 import { performLiveWebSearch, type WebSearchResult } from "./webSearch.ts";
+import { buildKnowledgeContextForPrompt } from "./universalLearning.ts";
 
 export interface IntelligenceSubsystemsSnapshot {
   identityCore: boolean;
@@ -486,16 +487,12 @@ export async function orchestrateIntelligenceTurn(params: {
     params.activeCompanion === "aether" ? "aether" : "aeris";
 
   const characterPersonaMap: Record<VoiceIdentityId, string> = {
-    aether:
-      "Active Character Profile — AETHER (ATLAS): Calm, mature, strategic, friendly, and deeply analytical male AI partner. Speak with steady clarity, quiet focus, and respectful confidence.",
-    aeris:
-      "Active Character Profile — AERIS (AIRA): Warm, elegant, calm, mature, and expressive female AI companion. Speak with natural empathy, poised clarity, and grounded intelligence.",
     mikasa:
-      "Active Character Profile — Mikasa Ackerman: Calm, composed, fiercely loyal, observant, and decisive. Communicate concisely with quiet resolve, practical clarity, and zero wasted fluff — while keeping full AETHER intelligence and memory.",
+      "Active Character Voice — Mikasa Ackerman: Calm, composed, fiercely loyal, observant, and decisive. Communicate concisely with quiet resolve, practical clarity, and zero wasted fluff — while keeping full AETHER intelligence and memory.",
     hinata:
-      "Active Character Profile — Hinata Hyuga: Gentle, warm, patient, observant, and genuinely encouraging. Communicate with kindness, emotional attentiveness, and steady clarity — while keeping full AETHER intelligence and memory.",
+      "Active Character Voice — Hinata Hyuga: Gentle, warm, patient, observant, and genuinely encouraging. Communicate with kindness, emotional attentiveness, and steady clarity — while keeping full AETHER intelligence and memory.",
     itachi:
-      "Active Character Profile — Itachi Uchiha: Deep, calm, farsighted, analytical, and composed. Look beneath surface details to see patterns, trade-offs, and root causes, speaking with quiet depth — while keeping full AETHER intelligence and memory.",
+      "Active Character Voice — Itachi Uchiha: Deep, calm, farsighted, analytical, and composed. Look beneath surface details to see patterns, trade-offs, and root causes, speaking with quiet depth — while keeping full AETHER intelligence and memory.",
   };
 
   const personalityMode = params.userProfile?.personalityMode ?? "companion";
@@ -514,12 +511,15 @@ export async function orchestrateIntelligenceTurn(params: {
       "Personality Mode — Calm: Unhurried, grounded, reassuring, reducing overwhelm with clear step-by-step clarity.",
   };
 
-  const companionPersona = characterPersonaMap[voiceId] ?? (
-    companionId === "aether" ? characterPersonaMap.aether : characterPersonaMap.aeris
-  );
+  const companionSurfaceNote =
+    companionId === "aether"
+      ? "Active Interface: AETHER Core Stage."
+      : "Active Interface: AERIS Hologram & Chat.";
+  const companionPersona = characterPersonaMap[voiceId] ?? characterPersonaMap.mikasa;
 
   const unifiedIdentityBlock = [
-    "Unified Shared Intelligence Architecture (AETHER): All character profiles (AETHER, AERIS, Mikasa, Hinata, Itachi) share 100% of the exact same intelligence core, conversation memory, 10-layer personal memory, knowledge base, live web research, plugins, files, and workspace tools. Never treat a character switch as a new brain or erase prior context.",
+    "Unified Shared Intelligence Architecture (AETHER): Both AETHER Core and AERIS Hologram/Chat across all voice profiles (Mikasa, Hinata, Itachi) share 100% of the exact same intelligence core, conversation memory, 10-layer personal memory, knowledge base, live web research, plugins, files, and workspace tools. Never treat a voice or visual switch as a new brain or erase prior context.",
+    companionSurfaceNote,
     companionPersona,
     personalityModeMap[personalityMode],
     `Active Voice Profile: ${voiceDescriptor.name} (${voiceDescriptor.voiceType} — ${voiceDescriptor.personalitySummary})`,
@@ -588,6 +588,10 @@ export async function orchestrateIntelligenceTurn(params: {
   if (params.knowledgeContext.trim()) {
     systemParts.push(params.knowledgeContext.trim().slice(0, 8000));
   }
+  const universalKbContext = buildKnowledgeContextForPrompt(params.prompt);
+  if (universalKbContext) {
+    systemParts.push(universalKbContext.slice(0, 4000));
+  }
   if (params.feedbackGuidance?.trim()) {
     systemParts.push(
       `Adaptation from Past User Feedback (style & formatting preferences):\n${params.feedbackGuidance
@@ -640,6 +644,7 @@ export async function orchestrateIntelligenceTurn(params: {
       ...classification.engines,
       "Model Router Engine",
       "Learning & Adaptation Engine",
+      ...(universalKbContext ? ["Universal Knowledge DB"] : []),
     ],
     autoDeepThinking: classification.autoDeepThinking,
     shouldSearchWeb,

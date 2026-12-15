@@ -1,16 +1,28 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Boxes,
+  Code2,
+  Database,
   Mic,
   MicOff,
   MessageSquare,
+  Search,
+  Sliders,
   Sparkles,
   Upload,
   X,
 } from "lucide-react";
-import { AetherActivityState, CoreVisualMode } from "../types/aether";
 import {
+  AetherActivityState,
+  ChatbotWorkspaceTab,
+  CoreVisualMode,
+  VoiceSettingsState,
+} from "../types/aether";
+import {
+  AerisCommandType,
   AerisSpatialState,
   AppVoiceCommandType,
+  classifyVoiceCommand,
 } from "../utils/aerisVoiceCommands";
 import {
   HologramIdentityTarget,
@@ -21,28 +33,62 @@ import {
   saveCustomHologramModel,
 } from "../utils/assetStorage";
 import { performanceManager } from "../utils/performanceManager";
+import { voiceAudioController } from "../utils/voicePlayer";
+import { getActiveVoiceProfile } from "../utils/voiceProfiles";
 import { AerisHologram3D } from "./AerisHologram3D";
 
 interface AetherCoreStageProps {
   mode?: CoreVisualMode;
   onModeChange?: (mode: CoreVisualMode) => void;
   onOpenChatbot?: () => void;
+  onOpenWorkspaceTab?: (tab: ChatbotWorkspaceTab) => void;
+  onOpenVoiceSettings?: () => void;
+  settingsOpen?: boolean;
+  onSettingsOpenChange?: (open: boolean) => void;
   activity: AetherActivityState;
+  onActivityChange?: (state: AetherActivityState) => void;
   speechAmplitude?: number;
+  onSpeechAmplitude?: (amp: number) => void;
   aerisState: AerisSpatialState;
   onUpdateAerisState: React.Dispatch<React.SetStateAction<AerisSpatialState>>;
+  onAerisVoiceCommand?: (cmd: AerisCommandType) => void;
   onAppVoiceCommand?: (command: AppVoiceCommandType, rawText: string) => void;
+  voiceSettings?: VoiceSettingsState;
+  onUpdateVoiceSettings?: (next: VoiceSettingsState) => void;
+  onQuickAsk?: (prompt: string) => Promise<string | null>;
   muted?: boolean;
   onToggleMute?: () => void;
+}
+
+interface StageSpeechRec {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((ev: { resultIndex?: number; results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
   mode = "core",
   onModeChange,
   onOpenChatbot,
+  onOpenWorkspaceTab,
+  onOpenVoiceSettings,
+  settingsOpen: controlledSettingsOpen,
+  onSettingsOpenChange,
   activity,
+  onActivityChange,
   speechAmplitude = 0,
+  onSpeechAmplitude,
   aerisState,
+  onAerisVoiceCommand,
+  onAppVoiceCommand,
+  voiceSettings,
+  onUpdateVoiceSettings,
+  onQuickAsk,
 }) => {
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hologramFileRef = useRef<HTMLInputElement | null>(null);
@@ -64,29 +110,38 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     modelName: mode === "hologram" ? "AERIS" : "AETHER",
   });
 
-  // Press-and-hold Stage Settings Panel state
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Settings Panel state (opened via TopBar Settings icon)
+  const [internalSettingsOpen, setInternalSettingsOpen] = useState(false);
+  const settingsOpen = controlledSettingsOpen ?? internalSettingsOpen;
+  const setSettingsOpen = (open: boolean) => {
+    if (!open) setSettingsQuery("");
+    setInternalSettingsOpen(open);
+    onSettingsOpenChange?.(open);
+  };
+  const [settingsQuery, setSettingsQuery] = useState("");
+
+  // Character Mic ON/OFF state — controls Core & Hologram voice & live mic listening
   const [micActive, setMicActive] = useState(false);
   const [micAmp, setMicAmp] = useState(0);
-  const [micStatusNote, setMicStatusNote] = useState<string | null>(null);
 
   const micStreamRef = useRef<MediaStream | null>(null);
   const micAudioCtxRef = useRef<AudioContext | null>(null);
   const micRafRef = useRef<number>(0);
+  const speechRecRef = useRef<StageSpeechRec | null>(null);
+  const micActiveRef = useRef(false);
+  const quickAskInFlightRef = useRef(false);
+  const lastSpokenTextRef = useRef("");
+  micActiveRef.current = micActive;
 
-  const holdStateRef = useRef<{
-    timer: number | null;
+  const pointerTapRef = useRef<{
     startX: number;
     startY: number;
     pointerDown: boolean;
-    longPressTriggered: boolean;
     travel: number;
   }>({
-    timer: null,
     startX: 0,
     startY: 0,
     pointerDown: false,
-    longPressTriggered: false,
     travel: 0,
   });
 
@@ -114,7 +169,19 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     };
   }, []);
 
-  const stopStageMicrophone = () => {
+  const stopStageMicrophone = (muteVoice = true) => {
+    if (speechRecRef.current) {
+      const rec = speechRecRef.current;
+      speechRecRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop race
+      }
+    }
     if (micRafRef.current) {
       cancelAnimationFrame(micRafRef.current);
       micRafRef.current = 0;
@@ -131,47 +198,168 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     }
     setMicAmp(0);
     setMicActive(false);
+
+    if (muteVoice) {
+      voiceAudioController.stop();
+      onSpeechAmplitude?.(0);
+      onActivityChange?.("idle");
+      if (voiceSettings && onUpdateVoiceSettings && !voiceSettings.muted) {
+        onUpdateVoiceSettings({ ...voiceSettings, muted: true });
+      }
+    }
   };
 
   useEffect(() => {
     return () => {
-      stopStageMicrophone();
-      if (holdStateRef.current.timer !== null) {
-        window.clearTimeout(holdStateRef.current.timer);
-      }
+      stopStageMicrophone(false);
     };
   }, []);
 
+  const startStageSpeechListener = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => StageSpeechRec;
+      webkitSpeechRecognition?: new () => StageSpeechRec;
+    };
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec || speechRecRef.current) return;
+
+    try {
+      const rec = new Rec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      const activeProf = voiceSettings
+        ? voiceSettings.profiles[voiceSettings.activeVoice]
+        : undefined;
+      rec.lang = activeProf?.language === "auto" || !activeProf?.language ? "en-IN" : activeProf.language;
+
+      rec.onresult = (ev) => {
+        if (!micActiveRef.current) return;
+        const lastIdx = ev.results.length - 1;
+        const item = ev.results[lastIdx];
+        const spoken = item?.[0]?.transcript?.trim() ?? "";
+        if (!spoken) return;
+
+        // Real-time voice barge-in interruption: stop AI playback immediately if user speaks over AI
+        if (voiceAudioController.isPlaying()) {
+          const lowerSpoken = spoken.toLowerCase();
+          const lastSpoken = lastSpokenTextRef.current.toLowerCase();
+          const wordCount = spoken.split(/\s+/).length;
+          const looksLikeEcho = lastSpoken.length > 0 && lastSpoken.includes(lowerSpoken);
+          if (!looksLikeEcho && (wordCount >= 2 || /^(stop|wait|ruko|hey|pause)$/i.test(lowerSpoken))) {
+            voiceAudioController.stop(false);
+            onSpeechAmplitude?.(0);
+            onActivityChange?.("listening");
+          }
+          if (!item?.isFinal || looksLikeEcho) return;
+        }
+
+        if (!item?.isFinal) return;
+
+        const classified = classifyVoiceCommand(spoken);
+        if (classified && spoken.split(/\s+/).length <= 6) {
+          if (classified.kind === "spatial") {
+            onAerisVoiceCommand?.(classified.command);
+            return;
+          }
+          if (classified.kind === "app") {
+            onAppVoiceCommand?.(classified.command, spoken);
+            return;
+          }
+        }
+
+        if (onQuickAsk && voiceSettings && !quickAskInFlightRef.current) {
+          quickAskInFlightRef.current = true;
+          voiceAudioController.stop(false);
+          onActivityChange?.("thinking");
+          void onQuickAsk(spoken)
+            .then(async (answer) => {
+              if (!answer || !micActiveRef.current) {
+                onActivityChange?.(micActiveRef.current ? "listening" : "idle");
+                return;
+              }
+              lastSpokenTextRef.current = answer;
+              const profile = getActiveVoiceProfile(voiceSettings);
+              onActivityChange?.("speaking");
+              await voiceAudioController.play({
+                text: answer,
+                profile,
+                provider: voiceSettings.provider,
+                muted: false,
+                onAmplitude: (amp) => onSpeechAmplitude?.(amp),
+                onDone: () => {
+                  onSpeechAmplitude?.(0);
+                  onActivityChange?.(micActiveRef.current ? "listening" : "idle");
+                },
+              });
+            })
+            .finally(() => {
+              quickAskInFlightRef.current = false;
+            });
+        }
+      };
+
+      rec.onerror = () => {
+        speechRecRef.current = null;
+      };
+
+      rec.onend = () => {
+        speechRecRef.current = null;
+        if (micActiveRef.current) {
+          setTimeout(() => {
+            if (micActiveRef.current) startStageSpeechListener();
+          }, 350);
+        }
+      };
+
+      speechRecRef.current = rec;
+      rec.start();
+    } catch {
+      speechRecRef.current = null;
+    }
+  };
+
   const handleToggleMicrophone = async () => {
-    setMicStatusNote(null);
     if (micActive) {
-      stopStageMicrophone();
-      setMicStatusNote("Microphone turned OFF.");
+      stopStageMicrophone(true);
       return;
     }
 
+    // Turn Character Mic ON and unmute Hologram & Core voice immediately
+    setMicActive(true);
+    if (voiceSettings && onUpdateVoiceSettings) {
+      const activeVoice = getActiveVoiceProfile(voiceSettings).id;
+      const updated: VoiceSettingsState = {
+        ...voiceSettings,
+        muted: false,
+        activeVoice,
+      };
+      onUpdateVoiceSettings(updated);
+      voiceAudioController.updateGain(updated.profiles[activeVoice].volume, false);
+    }
+
+    startStageSpeechListener();
+
     if (!navigator.mediaDevices?.getUserMedia) {
-      setMicStatusNote("Microphone capture is unavailable in this browser.");
       return;
     }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!micActiveRef.current) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
       const liveTrack = stream.getAudioTracks().find((t) => t.readyState === "live");
       if (!liveTrack) {
         for (const t of stream.getTracks()) t.stop();
-        setMicStatusNote("No active microphone input detected.");
         return;
       }
 
       liveTrack.onended = () => {
-        stopStageMicrophone();
-        setMicStatusNote("Microphone disconnected.");
+        stopStageMicrophone(true);
       };
 
       micStreamRef.current = stream;
-      setMicActive(true);
-      setMicStatusNote("Microphone is ON and listening.");
 
       const AudioCtx =
         window.AudioContext ||
@@ -199,13 +387,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         };
         micRafRef.current = requestAnimationFrame(sampleMic);
       }
-    } catch (err) {
-      stopStageMicrophone();
-      const msg =
-        err instanceof Error && err.name === "NotAllowedError"
-          ? "Microphone permission was denied in browser settings."
-          : "Could not access device microphone.";
-      setMicStatusNote(msg);
+    } catch {
+      // Keep voice unmuted even if browser mic capture is unavailable/denied
     }
   };
 
@@ -273,54 +456,32 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
     onModeChange?.(isHologram ? "core" : "hologram");
   };
 
-  const clearHoldTimer = () => {
-    if (holdStateRef.current.timer !== null) {
-      window.clearTimeout(holdStateRef.current.timer);
-      holdStateRef.current.timer = null;
-    }
-  };
-
   const handleStagePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore button presses in top/bottom overlay bars
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest("button, input, label")) return;
 
-    clearHoldTimer();
-    const hs = holdStateRef.current;
-    hs.pointerDown = true;
-    hs.longPressTriggered = false;
-    hs.startX = e.clientX;
-    hs.startY = e.clientY;
-    hs.travel = 0;
-
-    hs.timer = window.setTimeout(() => {
-      if (hs.pointerDown && hs.travel < 10) {
-        hs.longPressTriggered = true;
-        setSettingsOpen(true);
-      }
-    }, 450);
+    const pt = pointerTapRef.current;
+    pt.pointerDown = true;
+    pt.startX = e.clientX;
+    pt.startY = e.clientY;
+    pt.travel = 0;
   };
 
   const handleStagePointerMoveCapture = (e: React.PointerEvent<HTMLDivElement>) => {
-    const hs = holdStateRef.current;
-    if (!hs.pointerDown) return;
-    hs.travel = Math.hypot(e.clientX - hs.startX, e.clientY - hs.startY);
-    if (hs.travel >= 10) {
-      clearHoldTimer();
-    }
+    const pt = pointerTapRef.current;
+    if (!pt.pointerDown) return;
+    pt.travel = Math.hypot(e.clientX - pt.startX, e.clientY - pt.startY);
   };
 
   const handleStagePointerUpCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const targetEl = e.target as HTMLElement | null;
-    const hs = holdStateRef.current;
+    const pt = pointerTapRef.current;
     const wasTapOnCoreStage =
-      hs.pointerDown &&
-      !hs.longPressTriggered &&
-      hs.travel < 8 &&
+      pt.pointerDown &&
+      pt.travel < 8 &&
       !targetEl?.closest("button, input, label");
 
-    clearHoldTimer();
-    hs.pointerDown = false;
+    pt.pointerDown = false;
 
     // Preserve tap-to-open AERIS on first screen when tapping the AETHER Core
     if (wasTapOnCoreStage && !isHologram) {
@@ -432,10 +593,8 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
         onPointerMoveCapture={handleStagePointerMoveCapture}
         onPointerUpCapture={handleStagePointerUpCapture}
         onPointerCancelCapture={() => {
-          clearHoldTimer();
-          holdStateRef.current.pointerDown = false;
+          pointerTapRef.current.pointerDown = false;
         }}
-        onContextMenu={(e) => e.preventDefault()}
         className="relative flex h-full w-full items-center justify-center overflow-hidden select-none bg-[radial-gradient(circle_at_50%_48%,rgba(56,189,248,0.14)_0%,#02040a_58%,#000000_100%)]"
       >
         {/* Soft ambient Core visual backdrop */}
@@ -504,129 +663,263 @@ export const AetherCoreStage: React.FC<AetherCoreStageProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Mic ON</span>
+                <span>Character Mic ON</span>
               </span>
             )}
           </div>
         )}
       </div>
 
-      {/* Press-and-Hold Settings Panel */}
-      {settingsOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4"
-          onClick={() => setSettingsOpen(false)}
-        >
+      {/* Stage Settings Panel (opened via TopBar Settings icon) */}
+      {settingsOpen && (() => {
+        const q = settingsQuery.trim().toLowerCase();
+        const showHologramCard =
+          !q ||
+          "upload or change hologram".includes(q) ||
+          "aeris hologram".includes(q) ||
+          "aether hologram".includes(q);
+        const systemItems = [
+          {
+            key: "voice",
+            label: "Voice & Character",
+            icon: Sliders,
+            onClick: () => {
+              setSettingsOpen(false);
+              onOpenVoiceSettings?.();
+            },
+          },
+          {
+            key: "datacenter",
+            label: "Data & Profile",
+            icon: Database,
+            onClick: () => {
+              setSettingsOpen(false);
+              onOpenWorkspaceTab?.("datacenter");
+            },
+          },
+          {
+            key: "hub",
+            label: "Workspace Hub",
+            icon: Boxes,
+            onClick: () => {
+              setSettingsOpen(false);
+              onOpenWorkspaceTab?.("hub");
+            },
+          },
+          {
+            key: "intelligence",
+            label: "Intelligence Lab",
+            icon: Sparkles,
+            onClick: () => {
+              setSettingsOpen(false);
+              onOpenWorkspaceTab?.("intelligence");
+            },
+          },
+          {
+            key: "ide",
+            label: "MASTER IDE",
+            icon: Code2,
+            spanTwo: true,
+            onClick: () => {
+              setSettingsOpen(false);
+              onOpenWorkspaceTab?.("ide");
+            },
+          },
+        ].filter(
+          (item) =>
+            !q ||
+            item.label.toLowerCase().includes(q) ||
+            "system & workspace".includes(q)
+        );
+        const showCharMic = !q || "character mic".includes(q) || "microphone".includes(q);
+        const showChatbot = !q || "switch to chatbot".includes(q) || "chat".includes(q);
+        const switchModeLabel = `Switch to ${isHologram ? "AETHER Core" : "AERIS Hologram"}`;
+        const showSwitchMode = !q || switchModeLabel.toLowerCase().includes(q);
+        const noMatches =
+          !showHologramCard &&
+          systemItems.length === 0 &&
+          !showCharMic &&
+          !showChatbot &&
+          !showSwitchMode;
+
+        return (
           <div
-            data-testid="core-hold-settings-panel"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-sky-500/35 bg-[#070c1a] p-5 space-y-4 shadow-[0_0_50px_rgba(56,189,248,0.2)] aether-fade-in"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-3 sm:p-4"
+            onClick={() => setSettingsOpen(false)}
           >
-            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
-              <h2 className="font-display text-base font-semibold text-white">
-                Settings
-              </h2>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="Close settings"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-800 bg-black text-neutral-300 hover:text-white cursor-pointer"
+            <div
+              data-testid="core-hold-settings-panel"
+              onClick={(e) => e.stopPropagation()}
+              className="flex w-full max-w-md max-h-[min(86dvh,calc(100dvh-1.5rem))] flex-col overflow-hidden rounded-2xl border border-purple-500/40 bg-[#090714] shadow-[0_0_50px_rgba(168,85,247,0.22)] aether-fade-in"
+            >
+              {/* Fixed Top Header: "Settings" + Search Bar directly below it */}
+              <div className="shrink-0 space-y-2.5 border-b border-purple-500/25 p-4 sm:px-5 sm:pt-4 sm:pb-3.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-semibold text-white">
+                    Settings
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(false)}
+                    aria-label="Close settings"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-black text-neutral-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-3 py-2 focus-within:border-purple-400/60 transition-colors">
+                  <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
+                  <input
+                    type="text"
+                    value={settingsQuery}
+                    onChange={(e) => setSettingsQuery(e.target.value)}
+                    placeholder="Search..."
+                    aria-label="Search..."
+                    className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div
+                style={{ WebkitOverflowScrolling: "touch" }}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth p-4 sm:p-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-3"
               >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+                {noMatches && (
+                  <div className="rounded-xl border border-neutral-800 bg-black/60 p-4 text-center text-xs text-neutral-400">
+                    No matching settings.
+                  </div>
+                )}
 
-            {/* Microphone ON / OFF Toggle */}
-            <div className="rounded-xl border border-neutral-800 bg-[#040711] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-xs font-semibold text-white">Microphone</div>
+                {/* Upload or Change Hologram */}
+                {showHologramCard && (
+                  <div className="rounded-xl border border-neutral-800 bg-[#05060f] p-3 space-y-2">
+                    <div className="text-xs font-semibold text-white">
+                      Upload or Change Hologram
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleToggleMicrophone()}
-                  data-testid="stage-mic-toggle-btn"
-                  aria-pressed={micActive}
-                  aria-label={micActive ? "Microphone status ON, tap to turn OFF" : "Microphone status OFF, tap to turn ON"}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold cursor-pointer transition-colors ${
-                    micActive
-                      ? "border-emerald-400 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
-                      : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-sky-400 hover:text-white"
-                  }`}
-                >
-                  {micActive ? (
-                    <>
-                      <Mic className="h-4 w-4 text-emerald-300" />
-                      <span>ON</span>
-                    </>
-                  ) : (
-                    <>
-                      <MicOff className="h-4 w-4 text-neutral-400" />
-                      <span>OFF</span>
-                    </>
-                  )}
-                </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => triggerHologramUpload("aeris")}
+                        data-testid="upload-aeris-hologram-btn"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>AERIS Hologram</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => triggerHologramUpload("aether")}
+                        data-testid="upload-aether-hologram-btn"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>AETHER Hologram</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Purple-Referenced Relevant Settings & System Options */}
+                {systemItems.length > 0 && (
+                  <div className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-3 space-y-2">
+                    <div className="text-xs font-semibold text-purple-200">
+                      System &amp; Workspace
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {systemItems.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={item.onClick}
+                            className={`${
+                              item.spanTwo ? "col-span-2 justify-center" : ""
+                            } inline-flex items-center gap-2 rounded-xl border border-purple-500/25 bg-black/70 px-2.5 py-2 text-xs font-medium text-neutral-200 hover:border-purple-400 hover:text-white cursor-pointer`}
+                          >
+                            <Icon className="h-3.5 w-3.5 text-purple-300 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact Character Mic Toggle — directly above Switch to Chatbot */}
+                {showCharMic && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleMicrophone()}
+                    data-testid="stage-mic-toggle-btn"
+                    aria-pressed={micActive}
+                    aria-label={
+                      micActive
+                        ? "Character Mic ON, tap to turn OFF"
+                        : "Character Mic OFF, tap to turn ON"
+                    }
+                    className={`w-full inline-flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold cursor-pointer transition-colors ${
+                      micActive
+                        ? "border-emerald-400/70 bg-emerald-600/25 text-emerald-100 hover:bg-emerald-600/35 shadow-[0_0_18px_rgba(16,185,129,0.2)]"
+                        : "border-neutral-700 bg-[#0d1222] text-neutral-200 hover:border-sky-400 hover:text-white"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {micActive ? (
+                        <Mic className="h-4 w-4 text-emerald-300" />
+                      ) : (
+                        <MicOff className="h-4 w-4 text-neutral-400" />
+                      )}
+                      <span>Character Mic</span>
+                    </span>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${
+                        micActive
+                          ? "bg-emerald-500/30 text-emerald-200"
+                          : "bg-neutral-800 text-neutral-400"
+                      }`}
+                    >
+                      {micActive ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                )}
+
+                {/* Blue Switch to Chatbot Action */}
+                {showChatbot && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onOpenChatbot?.();
+                    }}
+                    data-testid="settings-switch-chatbot-btn"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
+                  >
+                    <MessageSquare className="h-4 w-4" />
+                    <span>Switch to Chatbot</span>
+                  </button>
+                )}
+
+                {showSwitchMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleIdentitySwitch();
+                      setSettingsOpen(false);
+                    }}
+                    className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
+                  >
+                    {switchModeLabel}
+                  </button>
+                )}
               </div>
-              {micStatusNote && !micActive && micStatusNote !== "Microphone turned OFF." && (
-                <p className="text-[11px] text-rose-300">{micStatusNote}</p>
-              )}
             </div>
-
-            {/* Upload or Change Hologram */}
-            <div className="rounded-xl border border-neutral-800 bg-[#040711] p-3.5 space-y-2.5">
-              <div className="text-xs font-semibold text-white">
-                Upload or Change Hologram
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => triggerHologramUpload("aeris")}
-                  data-testid="upload-aeris-hologram-btn"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>AERIS Hologram</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => triggerHologramUpload("aether")}
-                  data-testid="upload-aether-hologram-btn"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs font-medium text-neutral-200 hover:border-sky-400 cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>AETHER Hologram</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Blue Switch to Chatbot Action */}
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsOpen(false);
-                onOpenChatbot?.();
-              }}
-              data-testid="settings-switch-chatbot-btn"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer transition-colors shadow-[0_0_20px_rgba(56,189,248,0.22)]"
-            >
-              <MessageSquare className="h-4 w-4" />
-              <span>Switch to Chatbot</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                handleIdentitySwitch();
-                setSettingsOpen(false);
-              }}
-              className="w-full rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer transition-colors"
-            >
-              Switch to {isHologram ? "AETHER Core" : "AERIS Hologram"}
-            </button>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </section>
   );
 };

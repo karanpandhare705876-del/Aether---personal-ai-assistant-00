@@ -42,7 +42,7 @@ const PROVIDER_LABELS: Record<VoiceProviderId, string> = {
   "browser-speech": "Browser Native Speech",
 };
 
-const VOICE_ORDER: VoiceIdentityId[] = ["aether", "aeris", "mikasa", "hinata", "itachi"];
+const VOICE_ORDER: VoiceIdentityId[] = ["mikasa", "hinata", "itachi"];
 
 export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
   settings,
@@ -215,7 +215,7 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
               Character &amp; Voice Profiles
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-neutral-400">
-              Select a voice &amp; character profile powered by one shared <span className="text-sky-300 font-medium">AETHER</span> Intelligence Core: <span className="text-white font-medium">AETHER</span>, <span className="text-white font-medium">AERIS</span>, <span className="text-white font-medium">Mikasa</span>, <span className="text-white font-medium">Hinata</span>, or <span className="text-white font-medium">Itachi</span>. Character presets provide distinct similar vocal styles with natural Hindi &amp; English pacing, and support optional licensed ElevenLabs Voice IDs.
+              Select a voice &amp; character profile shared across both <span className="text-sky-300 font-medium">AETHER Core</span> &amp; <span className="text-sky-300 font-medium">AERIS Hologram</span>: <span className="text-white font-medium">Mikasa</span>, <span className="text-white font-medium">Hinata</span>, or <span className="text-white font-medium">Itachi</span>. Presets deliver distinct synthesized vocal styles with natural Hindi &amp; English pacing, plus optional authorized ElevenLabs Voice IDs.
             </p>
           </div>
 
@@ -411,8 +411,6 @@ export const VoiceSettingsView: React.FC<VoiceSettingsViewProps> = ({
                           className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
                             hasCustomVoiceId
                               ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-300"
-                              : meta.authenticityType === "native"
-                              ? "border-sky-500/35 bg-sky-950/30 text-sky-300"
                               : "border-neutral-700 bg-neutral-900 text-neutral-300"
                           }`}
                         >

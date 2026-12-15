@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
+  ArrowLeft,
+  AudioLines,
   Camera,
   Image as ImageIcon,
   FileUp,
@@ -9,26 +11,28 @@ import {
   MicOff,
   Send,
   Square,
+  SquarePen,
   Check,
-  Volume2,
-  VolumeX,
   X,
   ChevronDown,
+  ChevronRight,
+  Copy,
   Trash2,
   FileText,
   Loader2,
-  MessageSquarePlus,
   Search,
   Pencil,
-  RotateCw,
   PanelLeft,
   ShieldCheck,
   Sparkles,
+  Folder,
   FolderKanban,
+  FolderPlus,
   Library,
   Plug,
   MessageSquare,
   Wand2,
+  MoreHorizontal,
   Pause,
   Play,
   Monitor,
@@ -39,14 +43,18 @@ import {
   Music,
   Video,
   RefreshCw,
+  RotateCw,
   Code2,
+  Pin,
+  Archive,
+  Lock,
+  Share2,
 } from "lucide-react";
 import {
   AetherActivityState,
   AetherMemoryPreferences,
   AetherNotificationItem,
   AetherWorkflow,
-  AiChatProviderId,
   AssistantCompanionId,
   ChatAttachment,
   ChatConversation,
@@ -57,11 +65,9 @@ import {
   GeneratedImageArtifact,
   LibraryItem,
   ModelRouterPreference,
-  PersonalityMode,
   RoutedModelCandidate,
   TaskManagerItem,
   UserProfileState,
-  VoiceIdentityId,
   VoiceSettingsState,
 } from "../types/aether";
 import { AetherSafeBackupPayload } from "../architecture/aetherCapabilities";
@@ -112,8 +118,10 @@ const MasterIdeView = lazy(() =>
 interface MainChatbotProps {
   workspaceTab?: ChatbotWorkspaceTab;
   onWorkspaceTabChange?: (tab: ChatbotWorkspaceTab) => void;
+  onBack?: () => void;
   sidebarOpen?: boolean;
   onSetSidebarOpen?: (open: boolean) => void;
+  searchTriggerTick?: number;
   conversations: ChatConversation[];
   activeConversationId: string;
   memoryPrefs: AetherMemoryPreferences;
@@ -150,6 +158,10 @@ interface MainChatbotProps {
   onSelectConversation: (id: string) => void;
   onNewConversation: (projectId?: string) => void;
   onRenameConversation: (id: string, title: string) => void;
+  onTogglePinConversation: (id: string) => void;
+  onToggleArchiveConversation: (id: string) => void;
+  onToggleLockConversation: (id: string) => void;
+  onAssignConversationProject: (id: string, projectId?: string) => void;
   onDeleteConversation: (id: string) => void;
   onClearAllConversations: () => void;
   onSendMessage: (
@@ -215,8 +227,10 @@ const TabLoader = () => (
 export const MainChatbot: React.FC<MainChatbotProps> = ({
   workspaceTab: controlledWorkspaceTab,
   onWorkspaceTabChange,
+  onBack,
   sidebarOpen: controlledSidebarOpen,
   onSetSidebarOpen,
+  searchTriggerTick = 0,
   conversations,
   activeConversationId,
   memoryPrefs,
@@ -232,8 +246,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   workflows,
   notifications,
   tasks,
-  onChangeCompanion,
-  onUpdateVoiceSettings,
+  onChangeCompanion: _onChangeCompanion,
+  onUpdateVoiceSettings: _onUpdateVoiceSettings,
   onUpdateUserProfile,
   onUpdateModelRouterPref,
   onRateMessage,
@@ -248,6 +262,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   onSelectConversation,
   onNewConversation,
   onRenameConversation,
+  onTogglePinConversation,
+  onToggleArchiveConversation,
+  onToggleLockConversation,
+  onAssignConversationProject,
   onDeleteConversation,
   onClearAllConversations,
   onSendMessage,
@@ -326,11 +344,48 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     },
     [controlledSidebarOpen, onSetSidebarOpen]
   );
-  const [historyQuery, setHistoryQuery] = useState("");
+  const [searchOverlayOpen, setSearchOverlayOpen] = useState(false);
+  const [searchOverlayQuery, setSearchOverlayQuery] = useState("");
+  const [searchFilterTab, setSearchFilterTab] = useState<
+    "all" | "chats" | "images" | "documents" | "projects"
+  >("all");
+  const searchOverlayInputRef = useRef<HTMLInputElement | null>(null);
+  const [showAllSidebarChats, setShowAllSidebarChats] = useState(false);
   const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
+  const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const [holdingConvId, setHoldingConvId] = useState<string | null>(null);
+  const [chatContextMenu, setChatContextMenu] = useState<{
+    convId: string;
+    x: number;
+    y: number;
+    subview: "main" | "projects";
+    lockedNotice?: boolean;
+  } | null>(null);
+  const [messageContextMenu, setMessageContextMenu] = useState<{
+    msg: ChatMessage;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [selectTextModal, setSelectTextModal] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressOpenedRef = useRef(false);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const messageMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (searchTriggerTick > 0) {
+      setSearchOverlayQuery("");
+      setSearchFilterTab("all");
+      setSearchOverlayOpen(true);
+      window.setTimeout(() => {
+        searchOverlayInputRef.current?.focus();
+      }, 80);
+    }
+  }, [searchTriggerTick]);
 
   const [routedModels, setRoutedModels] = useState<RoutedModelCandidate[]>([]);
   const [input, setInput] = useState("");
@@ -435,6 +490,13 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     void refreshRoutedModels();
   }, [workspaceTab]);
 
+  useEffect(() => {
+    setPlusOpen(false);
+    setChatContextMenu(null);
+    setMessageContextMenu(null);
+    setMemoryOpen(false);
+  }, [workspaceTab]);
+
   // Adapt container height cleanly when mobile virtual keyboards open/close
   useEffect(() => {
     const vv = window.visualViewport;
@@ -486,16 +548,35 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
   }, [isStreaming, lastMsgContentLen, workspaceTab]);
 
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (
-        plusMenuRef.current &&
-        !plusMenuRef.current.contains(e.target as Node)
-      ) {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+        setPlusOpen(false);
+      }
+      if (contextMenuRef.current && !contextMenuRef.current.contains(target)) {
+        setChatContextMenu(null);
+      }
+      if (messageMenuRef.current && !messageMenuRef.current.contains(target)) {
+        setMessageContextMenu(null);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSearchOverlayOpen(false);
+        setChatContextMenu(null);
+        setMessageContextMenu(null);
+        setSelectTextModal(null);
         setPlusOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside, { passive: true });
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
   }, []);
 
   const micCancelledRef = useRef(false);
@@ -576,15 +657,156 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     }
   }, [voiceConversationMode, voiceSettings.autoSpeakReplies, isStreaming, messages]);
 
-  const filteredConversations = useMemo(() => {
-    const q = historyQuery.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.messages.some((m) => m.content.toLowerCase().includes(q))
+  const { activeConversationsList, archivedConversationsList } = useMemo(() => {
+    const active = conversations
+      .filter((c) => !c.archived)
+      .sort((a, b) => {
+        const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
+        return b.updatedAt - a.updatedAt;
+      });
+    const archived = conversations
+      .filter((c) => Boolean(c.archived))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    return {
+      activeConversationsList: active,
+      archivedConversationsList: archived,
+    };
+  }, [conversations]);
+
+  const recentSearchFiles = useMemo(() => {
+    const items: Array<{
+      id: string;
+      name: string;
+      kind: "image" | "file";
+      previewUrl?: string;
+      convId?: string;
+    }> = [];
+    for (const lib of libraryItems.slice(0, 10)) {
+      items.push({
+        id: lib.id,
+        name: lib.name,
+        kind: lib.kind === "image" ? "image" : "file",
+        previewUrl: lib.dataUrl,
+      });
+    }
+    for (const conv of conversations) {
+      for (const msg of conv.messages) {
+        if (!msg.attachments) continue;
+        for (const att of msg.attachments) {
+          if (items.length >= 12) break;
+          items.push({
+            id: att.id,
+            name: att.name,
+            kind: att.kind === "image" ? "image" : "file",
+            previewUrl: att.previewUrl,
+            convId: conv.id,
+          });
+        }
+      }
+    }
+    return items.slice(0, 12);
+  }, [libraryItems, conversations]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchOverlayQuery.trim().toLowerCase();
+    if (!q) {
+      return {
+        chats: [] as Array<{ conv: ChatConversation; snippet: string }>,
+        images: [] as LibraryItem[],
+        documents: [] as Array<{ id: string; title: string; snippet: string; convId?: string }>,
+        projects: [] as ChatProject[],
+      };
+    }
+
+    const chats: Array<{ conv: ChatConversation; snippet: string }> = [];
+    for (const conv of conversations) {
+      const titleHit = conv.title.toLowerCase().includes(q);
+      const matchingMsg = conv.messages.find((m) =>
+        m.content.toLowerCase().includes(q)
+      );
+      if (titleHit || matchingMsg) {
+        const snippetSource =
+          matchingMsg?.content ||
+          conv.messages[conv.messages.length - 1]?.content ||
+          "Empty conversation";
+        chats.push({
+          conv,
+          snippet: snippetSource.replace(/\s+/g, " ").trim().slice(0, 110),
+        });
+      }
+    }
+
+    const images = libraryItems.filter(
+      (i) =>
+        i.kind === "image" &&
+        (i.name.toLowerCase().includes(q) ||
+          (i.prompt ?? "").toLowerCase().includes(q))
     );
-  }, [conversations, historyQuery]);
+
+    const documents: Array<{ id: string; title: string; snippet: string; convId?: string }> = [];
+    for (const lib of libraryItems) {
+      if (lib.kind !== "image" && lib.name.toLowerCase().includes(q)) {
+        documents.push({
+          id: lib.id,
+          title: lib.name,
+          snippet: `${lib.mimeType || "Document"} · Library`,
+        });
+      }
+    }
+    for (const note of memoryPrefs.notes) {
+      if (note.toLowerCase().includes(q)) {
+        documents.push({
+          id: `mem-${note.slice(0, 16)}`,
+          title: "Saved Memory",
+          snippet: note,
+        });
+      }
+    }
+
+    const projects = chatProjects.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.instructions.toLowerCase().includes(q)
+    );
+
+    return { chats, images, documents, projects };
+  }, [searchOverlayQuery, conversations, libraryItems, memoryPrefs.notes, chatProjects]);
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+    setHoldingConvId(null);
+  };
+
+  const openChatContextMenuAt = (convId: string, clientX: number, clientY: number) => {
+    const menuWidth = 248;
+    const menuHeight = 328;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 390;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 844;
+    const x = Math.max(12, Math.min(vw - menuWidth - 12, clientX - 24));
+    const y = Math.max(64, Math.min(vh - menuHeight - 16, clientY));
+    setConfirmDeleteConvId(null);
+    setChatContextMenu({ convId, x, y, subview: "main" });
+  };
+
+  const openMessageContextMenuAt = useCallback(
+    (msg: ChatMessage, clientX: number, clientY: number) => {
+      const menuWidth = 248;
+      const menuHeight = 260;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 390;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 844;
+      const x = Math.max(12, Math.min(vw - menuWidth - 12, clientX - 100));
+      const y = Math.max(168, Math.min(vh - menuHeight - 16, clientY - 40));
+      setMessageContextMenu({ msg, x, y });
+    },
+    []
+  );
 
   const generatedGallery = useMemo<GeneratedImageArtifact[]>(
     () =>
@@ -625,6 +847,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     msg: ChatMessage,
     onDoneCallback?: () => void
   ) => {
+    if (playbackIdsRef.current.loadingTtsId === msg.id) return;
     stopVoicePlayback();
     if (msg.error) {
       onDoneCallback?.();
@@ -1329,6 +1552,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
     if (stillReading || (!trimmed && readyAttachments.length === 0) || isStreaming) {
       return;
     }
+    stopVoicePlayback();
     setInput("");
     setInterimTranscript("");
     setAttachments([]);
@@ -1350,7 +1574,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         <div
           onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
-          className="fixed inset-0 z-30 bg-black/70 md:hidden"
+          className="fixed inset-0 top-[56px] z-30 bg-black/70 md:hidden"
         />
       )}
 
@@ -1358,150 +1582,165 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
       <aside
         className={`${
           sidebarOpen
-            ? "fixed inset-y-0 left-0 z-40 flex w-72 pt-[56px] md:static md:pt-0"
+            ? "fixed top-[56px] bottom-0 left-0 z-40 flex w-72 md:static md:top-auto md:bottom-auto"
             : "hidden md:flex md:w-72"
         } flex-col border-r border-neutral-800 bg-[#09090b] shrink-0`}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-neutral-800 p-3">
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaceTab("chat");
-              onNewConversation(activeChatProjectId ?? undefined);
-              setSidebarOpen(false);
-            }}
-            className="flex flex-1 min-h-[42px] items-center justify-center gap-2 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black hover:bg-neutral-200 transition-colors cursor-pointer"
-          >
-            <MessageSquarePlus className="h-4 w-4" />
-            <span>New Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close sidebar"
-            className="md:hidden min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-neutral-400 hover:bg-neutral-900 hover:text-white cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Workspace Section Switcher */}
-        <div className="border-b border-neutral-800 p-2 space-y-0.5">
+        {/* Blue-Line Top Section: Images, Library, Project, More... (enlarged for crisp visibility) */}
+        <div
+          data-testid="sidebar-quick-nav"
+          className="shrink-0 border-b border-neutral-800 p-3 grid grid-cols-2 gap-2.5"
+        >
           {(
             [
-              { id: "chat", label: "Chat", icon: MessageSquare },
-              { id: "ide", label: "MASTER IDE", icon: Code2 },
-              { id: "intelligence", label: "Intelligence Lab", icon: Sparkles },
               { id: "images", label: "Images", icon: Wand2 },
-              {
-                id: "library",
-                label: `Library${libraryItems.length ? ` (${libraryItems.length})` : ""}`,
-                icon: Library,
-              },
-              {
-                id: "projects",
-                label: `Projects${chatProjects.length ? ` (${chatProjects.length})` : ""}`,
-                icon: FolderKanban,
-              },
-              { id: "models", label: "AI Models & Router", icon: Cpu },
-              { id: "integrations", label: "Plugins & APIs", icon: Plug },
-              { id: "datacenter", label: "Data & Profile", icon: Database },
-              { id: "hub", label: "Workspace Hub", icon: Boxes },
+              { id: "library", label: "Library", icon: Library },
+              { id: "projects", label: "Project", icon: FolderKanban },
+              { id: "more", label: "More...", icon: MoreHorizontal },
             ] as const
-          ).map((navItem) => {
-            const Icon = navItem.icon;
-            const active = workspaceTab === navItem.id;
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = workspaceTab === item.id;
             return (
               <button
-                key={navItem.id}
+                key={item.id}
                 type="button"
                 onClick={() => {
-                  setWorkspaceTab(navItem.id);
+                  setWorkspaceTab(item.id);
                   setSidebarOpen(false);
                 }}
-                className={`flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex min-h-[46px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
                   active
-                    ? "bg-neutral-800 text-white"
-                    : "text-neutral-400 hover:bg-neutral-900 hover:text-white"
+                    ? "border-sky-500/50 bg-sky-500/15 text-white"
+                    : "border-neutral-800 bg-black text-neutral-200 hover:border-neutral-600 hover:text-white"
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{navItem.label}</span>
+                <Icon className="h-4 w-4 text-sky-400 shrink-0" />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Search Chats */}
-        <div className="border-b border-neutral-800 p-2.5">
-          <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-2.5 py-2">
-            <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
-            <input
-              type="text"
-              value={historyQuery}
-              onChange={(e) => setHistoryQuery(e.target.value)}
-              placeholder="Search chats..."
-              aria-label="Search chats"
-              className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Conversation History */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredConversations.length === 0 ? (
-            <p className="p-3 text-xs text-neutral-500">No matching chats.</p>
+        {/* Clean Borderless Conversation List matching reference ChatGPT sidebar storage style */}
+        <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-0.5">
+          {activeConversationsList.length === 0 && archivedConversationsList.length === 0 ? (
+            <p className="px-3.5 py-2.5 text-sm text-neutral-500">No conversations yet.</p>
           ) : (
-            filteredConversations.map((conv) => {
-              const isActive =
-                conv.id === activeConversation?.id && workspaceTab === "chat";
-              return (
-                <div
-                  key={conv.id}
-                  className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition-colors ${
-                    isActive
-                      ? "bg-neutral-800/90 text-white border border-neutral-700"
-                      : "text-neutral-400 hover:bg-neutral-900 hover:text-white border border-transparent"
-                  }`}
-                >
-                  {renamingConvId === conv.id ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (renameText.trim()) {
-                          onRenameConversation(conv.id, renameText.trim());
-                        }
-                        setRenamingConvId(null);
-                      }}
-                      className="flex-1"
-                    >
-                      <input
-                        autoFocus
-                        value={renameText}
-                        onChange={(e) => setRenameText(e.target.value)}
-                        onBlur={() => setRenamingConvId(null)}
-                        className="w-full rounded border border-neutral-600 bg-black px-1.5 py-1 text-xs text-white focus:outline-none"
-                      />
-                    </form>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectConversation(conv.id);
-                        setWorkspaceTab("chat");
-                        setSidebarOpen(false);
-                      }}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div className="truncate font-medium">{conv.title}</div>
-                    </button>
-                  )}
+            <>
+              {(showAllSidebarChats
+                ? activeConversationsList
+                : activeConversationsList.slice(0, 6)
+              ).map((conv) => {
+                const isActive =
+                  conv.id === activeConversation?.id && workspaceTab === "chat";
+                const isHolding = holdingConvId === conv.id;
+                const linkedProj = conv.projectId
+                  ? chatProjects.find((p) => p.id === conv.projectId)
+                  : undefined;
 
-                  <div className="flex items-center gap-0.5 shrink-0 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity">
-                    {confirmDeleteConvId === conv.id ? (
-                      <>
+                return (
+                  <div
+                    key={conv.id}
+                    data-testid={`chat-history-item-${conv.id}`}
+                    onPointerDown={(e) => {
+                      if (renamingConvId === conv.id) return;
+                      if ((e.target as HTMLElement)?.closest("button[data-row-action]")) return;
+                      const clientX = e.clientX;
+                      const clientY = e.clientY;
+                      longPressOriginRef.current = { x: clientX, y: clientY };
+                      longPressOpenedRef.current = false;
+                      setHoldingConvId(conv.id);
+                      longPressTimerRef.current = window.setTimeout(() => {
+                        longPressOpenedRef.current = true;
+                        setHoldingConvId(null);
+                        openChatContextMenuAt(conv.id, clientX, clientY);
+                      }, 460);
+                    }}
+                    onPointerMove={(e) => {
+                      if (!longPressOriginRef.current) return;
+                      const dist = Math.hypot(
+                        e.clientX - longPressOriginRef.current.x,
+                        e.clientY - longPressOriginRef.current.y
+                      );
+                      if (dist > 10) cancelLongPress();
+                    }}
+                    onPointerUp={() => cancelLongPress()}
+                    onPointerCancel={() => cancelLongPress()}
+                    onContextMenu={(e) => {
+                      if (renamingConvId === conv.id) return;
+                      e.preventDefault();
+                      cancelLongPress();
+                      openChatContextMenuAt(conv.id, e.clientX, e.clientY);
+                    }}
+                    className={`group flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-[15px] leading-snug select-none transition-colors ${
+                      isHolding
+                        ? "bg-white/10 text-white"
+                        : isActive
+                        ? "text-white font-medium hover:bg-white/[0.04]"
+                        : "text-neutral-200 font-normal hover:bg-white/[0.04] hover:text-white"
+                    }`}
+                  >
+                    {renamingConvId === conv.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (renameText.trim()) {
+                            onRenameConversation(conv.id, renameText.trim());
+                          }
+                          setRenamingConvId(null);
+                        }}
+                        className="flex-1"
+                      >
+                        <input
+                          autoFocus
+                          value={renameText}
+                          onChange={(e) => setRenameText(e.target.value)}
+                          onBlur={() => {
+                            if (renameText.trim()) {
+                              onRenameConversation(conv.id, renameText.trim());
+                            }
+                            setRenamingConvId(null);
+                          }}
+                          className="w-full rounded-lg border border-neutral-600 bg-black px-2.5 py-1 text-sm text-white focus:outline-none"
+                        />
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (longPressOpenedRef.current) {
+                            longPressOpenedRef.current = false;
+                            return;
+                          }
+                          onSelectConversation(conv.id);
+                          setWorkspaceTab("chat");
+                          setSidebarOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {conv.pinned && (
+                            <Pin className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                          )}
+                          {conv.locked && (
+                            <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          )}
+                          <span className="truncate">{conv.title}</span>
+                        </div>
+                        {linkedProj && (
+                          <div className="mt-0.5 truncate text-[11px] text-neutral-500">
+                            Project: {linkedProj.name}
+                          </div>
+                        )}
+                      </button>
+                    )}
+
+                    {confirmDeleteConvId === conv.id && (
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
+                          data-row-action="true"
                           onClick={() => {
                             onDeleteConversation(conv.id);
                             setConfirmDeleteConvId(null);
@@ -1514,6 +1753,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         </button>
                         <button
                           type="button"
+                          data-row-action="true"
                           onClick={() => setConfirmDeleteConvId(null)}
                           aria-label="Cancel delete"
                           title="Cancel"
@@ -1521,219 +1761,94 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmDeleteConvId(null);
-                            setRenamingConvId(conv.id);
-                            setRenameText(conv.title);
-                          }}
-                          aria-label={`Rename ${conv.title}`}
-                          className="rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-white cursor-pointer"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteConvId(conv.id)}
-                          aria-label={`Delete ${conv.title}`}
-                          className="rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </>
+                      </div>
                     )}
                   </div>
+                );
+              })}
+
+              {activeConversationsList.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSidebarChats((v) => !v)}
+                  className="w-full px-3.5 py-2 text-left text-[14px] text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  {showAllSidebarChats ? "Show less" : "See all..."}
+                </button>
+              )}
+
+              {archivedConversationsList.length > 0 && (
+                <div className="pt-2 mt-2 border-t border-neutral-800/80">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedChats((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-lg px-3.5 py-2 text-[13px] font-medium text-neutral-400 hover:bg-white/[0.04] hover:text-neutral-200 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Archive className="h-3.5 w-3.5" />
+                      <span>Archived ({archivedConversationsList.length})</span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${
+                        showArchivedChats ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {showArchivedChats && (
+                    <div className="mt-1 space-y-0.5 pl-1">
+                      {archivedConversationsList.map((conv) => (
+                        <div
+                          key={conv.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openChatContextMenuAt(conv.id, e.clientX, e.clientY);
+                          }}
+                          className="flex items-center justify-between gap-1 rounded-lg px-3.5 py-2 text-[14px] text-neutral-400 hover:bg-white/[0.04] hover:text-white"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectConversation(conv.id);
+                              setWorkspaceTab("chat");
+                              setSidebarOpen(false);
+                            }}
+                            className="min-w-0 flex-1 truncate text-left cursor-pointer"
+                          >
+                            {conv.title}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
 
-        {/* Sidebar AI Controls (Character, Personality, Voice, Model) + Quick Memory */}
-        <div className="border-t border-neutral-800 p-2.5 space-y-2">
-          <div className="grid grid-cols-2 gap-1.5">
-            <select
-              aria-label="Select Character & Voice Profile"
-              value={voiceSettings.activeVoice}
-              onChange={(e) => {
-                const nextVoice = e.target.value as VoiceIdentityId;
-                onChangeCompanion(
-                  nextVoice === "aether" || nextVoice === "itachi" ? "aether" : "aeris"
-                );
-                onUpdateVoiceSettings({
-                  ...voiceSettings,
-                  activeVoice: nextVoice,
-                });
-              }}
-              className="min-h-[34px] rounded-xl border border-neutral-800 bg-black px-2 py-1 text-[11px] font-medium text-neutral-200 focus:border-neutral-600 focus:outline-none cursor-pointer"
-            >
-              <option value="aether">AETHER (ATLAS)</option>
-              <option value="aeris">AERIS (AIRA)</option>
-              <option value="mikasa">Mikasa Ackerman</option>
-              <option value="hinata">Hinata Hyuga</option>
-              <option value="itachi">Itachi Uchiha</option>
-            </select>
-
-            <select
-              aria-label="Select Personality Mode"
-              value={userProfile.personalityMode ?? "companion"}
-              onChange={(e) =>
-                onUpdateUserProfile({
-                  ...userProfile,
-                  personalityMode: e.target.value as PersonalityMode,
-                })
-              }
-              className="min-h-[34px] rounded-xl border border-neutral-800 bg-black px-2 py-1 text-[11px] font-medium text-neutral-200 focus:border-neutral-600 focus:outline-none cursor-pointer"
-            >
-              <option value="companion">Companion</option>
-              <option value="professional">Professional</option>
-              <option value="mentor">Mentor</option>
-              <option value="technical">Technical</option>
-              <option value="creative">Creative</option>
-              <option value="calm">Calm</option>
-            </select>
-          </div>
-
-          <select
-            aria-label="Select AI Model Routing Mode"
-            value={
-              modelRouterPref.mode === "locked" && modelRouterPref.provider
-                ? `${modelRouterPref.provider}::${modelRouterPref.model ?? ""}`
-                : "auto"
-            }
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "auto") {
-                onUpdateModelRouterPref({
-                  mode: "auto",
-                  speedBias: modelRouterPref.speedBias ?? "balanced",
-                });
-              } else {
-                const [prov, mod] = val.split("::");
-                onUpdateModelRouterPref({
-                  mode: "locked",
-                  provider: prov as AiChatProviderId,
-                  model: mod,
-                  speedBias: modelRouterPref.speedBias ?? "balanced",
-                });
-              }
-            }}
-            className="w-full min-h-[34px] rounded-xl border border-neutral-800 bg-black px-2.5 py-1 text-[11px] font-medium text-neutral-200 focus:border-neutral-600 focus:outline-none cursor-pointer"
-          >
-            <option value="auto">
-              {connectedModelsList.length > 0
-                ? `Model: Auto (${connectedModelsList.length} connected)`
-                : "Model: Auto (No Key Connected)"}
-            </option>
-            {connectedModelsList.map((m) => (
-              <option
-                key={`${m.provider}-${m.model}`}
-                value={`${m.provider}::${m.model}`}
-              >
-                {m.providerName}: {m.model}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-1.5">
-            <select
-              aria-label="Voice Conversation Mode"
-              value={
-                voiceConversationMode
-                  ? "hands_free"
-                  : voiceSettings.autoSpeakReplies
-                  ? "auto_speak"
-                  : "text"
-              }
-              onChange={(e) => {
-                const modeVal = e.target.value;
-                if (modeVal === "hands_free") {
-                  if (!voiceConversationMode) toggleVoiceConversation();
-                } else if (modeVal === "auto_speak") {
-                  if (voiceConversationMode) {
-                    setVoiceConversationMode(false);
-                    stopActiveMicEngine(true);
-                  }
-                  if (!voiceSettings.autoSpeakReplies) {
-                    onUpdateVoiceSettings({ ...voiceSettings, autoSpeakReplies: true });
-                  }
-                } else {
-                  if (voiceConversationMode) {
-                    setVoiceConversationMode(false);
-                    stopActiveMicEngine(true);
-                    stopVoicePlayback();
-                  }
-                  if (voiceSettings.autoSpeakReplies) {
-                    onUpdateVoiceSettings({ ...voiceSettings, autoSpeakReplies: false });
-                  }
-                }
-              }}
-              className={`flex-1 min-h-[34px] rounded-xl border px-2 py-1 text-[11px] font-medium focus:outline-none cursor-pointer ${
-                voiceConversationMode
-                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                  : voiceSettings.autoSpeakReplies
-                  ? "border-white bg-white text-black"
-                  : "border-neutral-800 bg-black text-neutral-300"
-              }`}
-            >
-              <option value="text">Text + Tap Voice</option>
-              <option value="auto_speak">Auto-Speak Replies</option>
-              <option value="hands_free">Hands-Free Loop</option>
-            </select>
-
-            <button
-              type="button"
-              onClick={() => {
-                const nextMuted = !voiceSettings.muted;
-                onUpdateVoiceSettings({ ...voiceSettings, muted: nextMuted });
-                voiceAudioController.updateGain(
-                  voiceSettings.profiles[voiceSettings.activeVoice].volume,
-                  nextMuted
-                );
-              }}
-              title={voiceSettings.muted ? "Unmute audio" : "Mute audio"}
-              aria-label={voiceSettings.muted ? "Unmute audio" : "Mute audio"}
-              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl border border-neutral-800 bg-black text-neutral-300 hover:text-white cursor-pointer"
-            >
-              {voiceSettings.muted ? (
-                <VolumeX className="h-3.5 w-3.5 text-rose-400" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSidebarOpen(false);
-                onOpenVoiceSettings();
-              }}
-              title="Voice & Character Studio"
-              aria-label="Open Voice & Character Studio"
-              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl border border-neutral-800 bg-black text-neutral-300 hover:text-white cursor-pointer"
-            >
-              <Sliders className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
+        {/* Bottom-Left Blue Floating New Chat Pill (White Marker Position) */}
+        <div className="shrink-0 p-4 pt-2 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setMemoryOpen(true)}
-            className="flex w-full min-h-[36px] items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-900 hover:text-white transition-colors cursor-pointer"
+            data-testid="sidebar-new-chat-btn"
+            onClick={() => {
+              setWorkspaceTab("chat");
+              onNewConversation(activeChatProjectId ?? undefined);
+              setSidebarOpen(false);
+            }}
+            className="inline-flex min-h-[46px] items-center gap-2.5 rounded-full bg-[#2563eb] px-5 py-3 text-[14px] font-medium text-white shadow-[0_8px_24px_rgba(37,99,235,0.42)] hover:bg-[#1d4ed8] transition-colors cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-neutral-300" />
-              <span>Memory Quick View</span>
-            </span>
-            {memoryPrefs.notes.length > 0 && (
-              <span className="text-[11px] text-neutral-500 tabular-nums">
-                {memoryPrefs.notes.length}
-              </span>
-            )}
+            <SquarePen className="h-4 w-4" />
+            <span>New Chat</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close sidebar"
+            className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-neutral-400 hover:bg-white/10 hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       </aside>
@@ -1769,6 +1884,8 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   ? "Data & Profile"
                   : workspaceTab === "hub"
                   ? "Workspace Hub"
+                  : workspaceTab === "more"
+                  ? "More Options"
                   : "Plugins & APIs"}
               </h1>
             </div>
@@ -1958,6 +2075,116 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
           </Suspense>
         )}
 
+        {workspaceTab === "more" && (
+          <div
+            data-testid="more-options-view"
+            className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-8 text-neutral-100"
+          >
+            <div className="mx-auto w-full max-w-3xl space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(
+                  [
+                    {
+                      id: "integrations" as const,
+                      label: "Plugins & APIs",
+                      desc: "Connect AI providers, developer tools, and read-only exchange APIs.",
+                      icon: Plug,
+                    },
+                    {
+                      id: "models" as const,
+                      label: "AI Models & Router",
+                      desc: "Switch routed providers, speed bias, and active model locks.",
+                      icon: Cpu,
+                    },
+                    {
+                      id: "ide" as const,
+                      label: "MASTER IDE",
+                      desc: "Open the integrated workspace editor and coding agent.",
+                      icon: Code2,
+                    },
+                    {
+                      id: "intelligence" as const,
+                      label: "Intelligence Lab",
+                      desc: "Configure reasoning pipelines, memory tests, and experiments.",
+                      icon: Sparkles,
+                    },
+                    {
+                      id: "datacenter" as const,
+                      label: "Data & Profile",
+                      desc: "Manage profile preferences, feedback logs, and backups.",
+                      icon: Database,
+                    },
+                    {
+                      id: "hub" as const,
+                      label: "Workspace Hub",
+                      desc: "Access workflows, tasks, notifications, and automations.",
+                      icon: Boxes,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setWorkspaceTab(opt.id)}
+                      className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-sky-500/50 hover:bg-[#0d111b] transition-colors cursor-pointer"
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300 shrink-0">
+                        <Icon className="h-5 w-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-display text-sm font-semibold text-white">
+                          {opt.label}
+                        </div>
+                        <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
+                          {opt.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => onOpenVoiceSettings()}
+                  className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-purple-500/50 hover:bg-[#100b1a] transition-colors cursor-pointer"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-purple-500/30 bg-purple-500/10 text-purple-300 shrink-0">
+                    <Sliders className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-semibold text-white">
+                      Voice &amp; Character Studio
+                    </div>
+                    <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
+                      Tune Mikasa, Hinata, and Itachi voices, pitch, speed, and TTS provider.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMemoryOpen(true)}
+                  className="flex items-start gap-3 rounded-2xl border border-neutral-800 bg-[#09090b] p-4 text-left hover:border-emerald-500/50 hover:bg-[#081511] transition-colors cursor-pointer"
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 shrink-0">
+                    <ShieldCheck className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-semibold text-white">
+                      Memory Quick View ({memoryPrefs.notes.length})
+                    </div>
+                    <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
+                      Inspect, edit, or prune shared 10-layer memories and custom instructions.
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Monochrome Black & White Chat View */}
         {workspaceTab === "chat" && (
           <>
@@ -2053,6 +2280,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         onToggleDislikePicker={handleToggleDislikePicker}
                         onCloseDislikePicker={handleCloseDislikePicker}
                         onOpenIntegrations={handleOpenIntegrations}
+                        onLongPressMessage={openMessageContextMenuAt}
                       />
                     ))}
                   </div>
@@ -2240,7 +2468,20 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                   </div>
                 )}
 
-                <div className="relative flex items-center gap-2 rounded-2xl border border-neutral-800 bg-[#141416] px-2 py-1.5 focus-within:border-neutral-600 transition-colors">
+                <div className="flex items-center gap-2">
+                  {onBack && (
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      data-testid="chatbot-back-btn"
+                      aria-label="Back to Dashboard"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#212124] text-white hover:border-white/25 hover:bg-[#2b2b2f] transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)] cursor-pointer"
+                    >
+                      <ArrowLeft className="h-5 w-5" />
+                    </button>
+                  )}
+
+                  <div className="relative flex flex-1 min-w-0 items-center gap-2 rounded-[28px] border border-white/10 bg-[#212124] px-2.5 py-1.5 focus-within:border-white/25 transition-colors shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
                   {/* Plus (+) Menu */}
                   <div ref={plusMenuRef} className="relative shrink-0">
                     <button
@@ -2248,7 +2489,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                       onClick={() => setPlusOpen((v) => !v)}
                       aria-label="Open attachments and tools menu"
                       aria-expanded={plusOpen}
-                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-800 bg-black text-neutral-200 hover:border-neutral-600 hover:text-white transition-colors cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2b2b2f] text-neutral-100 hover:bg-[#36363c] hover:text-white transition-colors cursor-pointer"
                     >
                       <Plus className="h-[18px] w-[18px]" />
                     </button>
@@ -2351,7 +2592,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </div>
 
-                  {/* Message Input — normal readable ChatGPT-style bar */}
+                  {/* Message Input — clean pill composer bar matching reference */}
                   <textarea
                     ref={composerRef}
                     rows={1}
@@ -2363,7 +2604,7 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                         submitMessage();
                       }
                     }}
-                    placeholder="Ask anything"
+                    placeholder=""
                     aria-label="Ask anything"
                     className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-6 text-white placeholder:text-neutral-400 focus:outline-none"
                   />
@@ -2374,10 +2615,10 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     onClick={toggleMicrophone}
                     aria-label={recording ? "Stop voice input" : "Microphone input"}
                     title={recording ? "Stop listening" : "Voice input"}
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors shrink-0 cursor-pointer ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
                       recording
                         ? "bg-white text-black animate-pulse"
-                        : "text-neutral-300 hover:bg-neutral-800 hover:text-white"
+                        : "text-neutral-200 hover:bg-white/10 hover:text-white"
                     }`}
                   >
                     {recording ? (
@@ -2387,31 +2628,53 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
                     )}
                   </button>
 
-                  {/* Send or Stop Button */}
+                  {/* Primary Action Circle: Stop when streaming, Send when ready, Blue AudioLines Voice Mode when idle */}
                   {isStreaming ? (
                     <button
                       type="button"
                       onClick={onStopStreaming}
                       aria-label="Stop response"
-                      className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-black hover:bg-neutral-200 transition-colors shrink-0 cursor-pointer"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 transition-colors shrink-0 cursor-pointer"
                     >
                       <Square className="h-4 w-4 fill-current" />
+                    </button>
+                  ) : input.trim() ||
+                    attachments.some((a) => a.uploadStatus !== "error") ? (
+                    <button
+                      type="button"
+                      onClick={submitMessage}
+                      disabled={attachments.some(
+                        (a) => a.uploadStatus === "reading"
+                      )}
+                      aria-label="Send message"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-[#2563eb] text-white hover:bg-[#1d4ed8] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Send className="h-[17px] w-[17px]" />
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={submitMessage}
-                      disabled={
-                        attachments.some((a) => a.uploadStatus === "reading") ||
-                        (!input.trim() &&
-                          !attachments.some((a) => a.uploadStatus !== "error"))
+                      onClick={toggleVoiceConversation}
+                      aria-label={
+                        voiceConversationMode
+                          ? "Stop voice conversation"
+                          : "Start voice conversation"
                       }
-                      aria-label="Send message"
-                      className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-black hover:bg-neutral-200 disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
+                      title={
+                        voiceConversationMode
+                          ? "Stop voice conversation"
+                          : "Voice conversation mode"
+                      }
+                      className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                        voiceConversationMode
+                          ? "bg-sky-400 text-black animate-pulse"
+                          : "bg-[#2563eb] text-white hover:bg-[#1d4ed8]"
+                      }`}
                     >
-                      <Send className="h-[18px] w-[18px]" />
+                      <AudioLines className="h-[18px] w-[18px]" />
                     </button>
                   )}
+                  </div>
                 </div>
               </div>
 
@@ -2487,6 +2750,635 @@ export const MainChatbot: React.FC<MainChatbotProps> = ({
         text={shareTarget?.text ?? null}
         roleLabel={shareTarget?.roleLabel}
       />
+
+      {/* Press-and-Hold Chat Options Context Menu (Pin, Rename, Add to project, Archive, Lock chat, Delete) */}
+      {chatContextMenu && (() => {
+        const targetConv = conversations.find((c) => c.id === chatContextMenu.convId);
+        if (!targetConv) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/25">
+            <div
+              ref={contextMenuRef}
+              data-testid="chat-context-menu"
+              style={{
+                left: `${chatContextMenu.x}px`,
+                top: `${chatContextMenu.y}px`,
+              }}
+              className="fixed w-60 rounded-[24px] border border-white/10 bg-[#212124] p-2 text-neutral-100 shadow-[0_18px_48px_rgba(0,0,0,0.78)] aether-fade-in"
+            >
+              {chatContextMenu.subview === "main" ? (
+                <div className="space-y-0.5 text-[14px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onTogglePinConversation(targetConv.id);
+                      setChatContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Pin className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>{targetConv.pinned ? "Unpin" : "Pin"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatContextMenu(null);
+                      setRenamingConvId(targetConv.id);
+                      setRenameText(targetConv.title);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Pencil className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Rename</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChatContextMenu((prev) =>
+                        prev ? { ...prev, subview: "projects", lockedNotice: false } : null
+                      )
+                    }
+                    className="flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3.5">
+                      <FolderPlus className="h-4 w-4 text-neutral-200 shrink-0" />
+                      <span>Add to project</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-neutral-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleArchiveConversation(targetConv.id);
+                      setChatContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Archive className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>{targetConv.archived ? "Unarchive" : "Archive"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleLockConversation(targetConv.id);
+                      setChatContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>{targetConv.locked ? "Unlock chat" : "Lock chat"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (targetConv.locked) {
+                        setChatContextMenu((prev) =>
+                          prev ? { ...prev, lockedNotice: true } : null
+                        );
+                        return;
+                      }
+                      onDeleteConversation(targetConv.id);
+                      setChatContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-rose-500 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4 text-rose-500 shrink-0" />
+                    <span>Delete</span>
+                  </button>
+
+                  {chatContextMenu.lockedNotice && (
+                    <div className="mt-1 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-200">
+                      This chat is locked. Unlock it first before deleting.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChatContextMenu((prev) =>
+                        prev ? { ...prev, subview: "main" } : null
+                      )
+                    }
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 font-semibold text-neutral-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Add to project</span>
+                  </button>
+                  <div className="my-1 border-t border-white/10" />
+                  <div className="max-h-44 overflow-y-auto space-y-0.5">
+                    {chatProjects.length === 0 ? (
+                      <p className="px-2.5 py-2 text-[11px] text-neutral-400">
+                        No projects yet.
+                      </p>
+                    ) : (
+                      chatProjects.map((proj) => {
+                        const assigned = targetConv.projectId === proj.id;
+                        return (
+                          <button
+                            key={proj.id}
+                            type="button"
+                            onClick={() => {
+                              onAssignConversationProject(
+                                targetConv.id,
+                                assigned ? undefined : proj.id
+                              );
+                              setChatContextMenu(null);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-neutral-200 hover:bg-white/10 cursor-pointer"
+                          >
+                            <span className="truncate">{proj.name}</span>
+                            {assigned && <Check className="h-3.5 w-3.5 text-sky-400 shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  {targetConv.projectId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAssignConversationProject(targetConv.id, undefined);
+                        setChatContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-neutral-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Remove from project</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatContextMenu(null);
+                      setWorkspaceTab("projects");
+                      setSidebarOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 font-medium text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>Create / Manage Projects</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Press-and-Hold Message Context Menu (Share Link Card + Timestamp + Copy, Select Text, Edit/Regenerate, Share) */}
+      {messageContextMenu && (() => {
+        const targetMsg = messageContextMenu.msg;
+        const dt = new Date(targetMsg.createdAt);
+        const weekday = dt.toLocaleDateString("en-US", { weekday: "long" });
+        const timeStr = dt
+          .toLocaleTimeString("en-US", {
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true,
+          })
+          .toLowerCase();
+        const formattedStamp = `${weekday}, ${timeStr}`;
+        const shareWholeChatCopy = () => {
+          const transcript = (activeConversation?.messages ?? [])
+            .map((m) => `${m.role === "user" ? "User" : "AERIS"}: ${m.content}`)
+            .join("\n\n");
+          setMessageContextMenu(null);
+          setShareTarget({
+            text: transcript || targetMsg.content,
+            roleLabel: "Chat Copy",
+          });
+        };
+        return (
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]">
+            <div ref={messageMenuRef}>
+              {/* Top Floating Card: Share a link to chat? */}
+              <div className="fixed top-4 left-3 right-3 mx-auto max-w-md rounded-[24px] border border-white/10 bg-[#212124] px-4 py-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.8)] flex items-center justify-between gap-3 aether-fade-in">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-white">
+                    Share a link to chat?
+                  </div>
+                  <div className="mt-0.5 text-[12px] text-neutral-400">
+                    This creates a copy that others can chat with
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={shareWholeChatCopy}
+                  aria-label="Share chat copy"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black hover:bg-neutral-200 transition-colors shrink-0 cursor-pointer"
+                >
+                  <Share2 className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Floating Action Menu */}
+              <div
+                data-testid="message-context-menu"
+                style={{
+                  left: `${messageContextMenu.x}px`,
+                  top: `${messageContextMenu.y}px`,
+                }}
+                className="fixed w-60 rounded-[24px] border border-white/10 bg-[#212124] p-2 text-neutral-100 shadow-[0_18px_48px_rgba(0,0,0,0.85)] aether-fade-in"
+              >
+                <div className="px-3.5 py-2 text-[13px] text-neutral-400">
+                  {formattedStamp}
+                </div>
+
+                <div className="space-y-0.5 text-[14px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCopy(targetMsg.id, targetMsg.content);
+                      setMessageContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Copy className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Copy</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectTextModal(targetMsg.content);
+                      setMessageContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <FileText className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>Select text</span>
+                  </button>
+
+                  {targetMsg.role === "user" ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleStartEdit(targetMsg.id);
+                        setMessageContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <Pencil className="h-4 w-4 text-neutral-200 shrink-0" />
+                      <span>Edit message</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRegenerateResponse(targetMsg.id, {
+                          deepThinking,
+                          webSearch: true,
+                        });
+                        setMessageContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="h-4 w-4 text-neutral-200 shrink-0" />
+                      <span>Regenerate</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleShare(targetMsg);
+                      setMessageContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left font-medium text-neutral-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Share2 className="h-4 w-4 text-neutral-200 shrink-0" />
+                    <span>
+                      {targetMsg.role === "user" ? "Share prompt" : "Share message"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Selectable Full-Text Modal for Mobile Copy */}
+      {selectTextModal !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-neutral-700 bg-[#141416] p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Select text</span>
+              <button
+                type="button"
+                onClick={() => setSelectTextModal(null)}
+                aria-label="Close select text modal"
+                className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              readOnly
+              rows={8}
+              value={selectTextModal}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-xl border border-neutral-800 bg-black p-3 text-sm leading-relaxed text-neutral-100 focus:outline-none select-all"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(selectTextModal);
+                  setSelectTextModal(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-neutral-200 cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy all</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Animated Search Overlay matching Reference Video */}
+      {searchOverlayOpen && (
+        <div
+          data-testid="search-overlay"
+          style={viewportHeight ? { height: `${viewportHeight + 56}px` } : undefined}
+          className="fixed inset-0 z-50 flex flex-col bg-black text-white aether-search-enter"
+        >
+          {!searchOverlayQuery.trim() ? (
+            /* State 1: Empty query -> Recent files horizontal row */
+            <div className="flex-1 overflow-y-auto pt-4">
+              <div className="px-4 pb-3 text-[14px] font-medium text-neutral-400">
+                Recent files
+              </div>
+              {recentSearchFiles.length === 0 ? (
+                <div className="px-4 py-8 text-sm text-neutral-500">
+                  No recent files yet.
+                </div>
+              ) : (
+                <div className="flex gap-3 overflow-x-auto no-scrollbar px-4 pb-4">
+                  {recentSearchFiles.map((rf) => (
+                    <button
+                      key={rf.id}
+                      type="button"
+                      onClick={() => {
+                        setSearchOverlayOpen(false);
+                        if (rf.convId) {
+                          onSelectConversation(rf.convId);
+                          setWorkspaceTab("chat");
+                        } else {
+                          setWorkspaceTab("library");
+                        }
+                      }}
+                      className="h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#141416] text-left hover:border-white/25 transition-colors cursor-pointer"
+                    >
+                      {rf.kind === "image" && rf.previewUrl ? (
+                        <img
+                          src={rf.previewUrl}
+                          alt={rf.name}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col justify-between p-3">
+                          <FileText className="h-5 w-5 text-sky-400" />
+                          <span className="line-clamp-2 text-[11px] font-mono text-neutral-200 break-all">
+                            {rf.name}
+                          </span>
+                        </div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* State 2: Active query -> Horizontal category tabs + Filtered list / Empty state */
+            <div className="flex flex-1 flex-col min-h-0">
+              <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-4 pt-4 pb-2.5">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "chats", label: "Chats" },
+                    { id: "images", label: "Images" },
+                    { id: "documents", label: "Documents" },
+                    { id: "projects", label: "Projects" },
+                  ] as const
+                ).map((tab) => {
+                  const active = searchFilterTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSearchFilterTab(tab.id)}
+                      className={`shrink-0 rounded-full px-4 py-2 text-[14px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[#252529] text-white"
+                          : "bg-transparent text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(() => {
+                const showChats = searchFilterTab === "all" || searchFilterTab === "chats";
+                const showImages = searchFilterTab === "all" || searchFilterTab === "images";
+                const showDocs = searchFilterTab === "all" || searchFilterTab === "documents";
+                const showProjs = searchFilterTab === "all" || searchFilterTab === "projects";
+
+                const visibleChats = showChats ? searchMatches.chats : [];
+                const visibleImages = showImages ? searchMatches.images : [];
+                const visibleDocs = showDocs ? searchMatches.documents : [];
+                const visibleProjs = showProjs ? searchMatches.projects : [];
+
+                const totalVisible =
+                  visibleChats.length +
+                  visibleImages.length +
+                  visibleDocs.length +
+                  visibleProjs.length;
+
+                if (totalVisible === 0) {
+                  return (
+                    <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+                      <Folder className="h-7 w-7 text-neutral-400 mb-3" />
+                      <div className="text-[15px] text-neutral-200">
+                        No results for &ldquo;{searchOverlayQuery.trim()}&rdquo;
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchOverlayOpen(false);
+                          setWorkspaceTab("chat");
+                          onNewConversation(activeChatProjectId ?? undefined);
+                        }}
+                        className="mt-4 rounded-full bg-white px-5 py-2.5 text-[14px] font-medium text-black hover:bg-neutral-200 transition-colors cursor-pointer"
+                      >
+                        New chat
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1.5">
+                    {visibleChats.map(({ conv, snippet }) => (
+                      <button
+                        key={`chat-${conv.id}`}
+                        type="button"
+                        onClick={() => {
+                          onSelectConversation(conv.id);
+                          setWorkspaceTab("chat");
+                          setSearchOverlayOpen(false);
+                        }}
+                        className="flex w-full items-center gap-3.5 rounded-2xl px-1.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#18181b] border border-white/5 text-neutral-300">
+                          <MessageSquare className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[15px] font-medium text-white">
+                            {conv.title}
+                          </div>
+                          <div className="mt-0.5 truncate text-[13px] text-neutral-400">
+                            {snippet}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+
+                    {visibleImages.map((img) => (
+                      <button
+                        key={`img-${img.id}`}
+                        type="button"
+                        onClick={() => {
+                          setWorkspaceTab("library");
+                          setSearchOverlayOpen(false);
+                        }}
+                        className="flex w-full items-center gap-3.5 rounded-2xl px-1.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        {img.dataUrl ? (
+                          <img
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="h-11 w-11 shrink-0 rounded-xl object-cover bg-[#18181b]"
+                          />
+                        ) : (
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#18181b] text-neutral-300">
+                            <ImageIcon className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[15px] font-medium text-white">
+                            {img.name}
+                          </div>
+                          <div className="mt-0.5 truncate text-[13px] text-neutral-400">
+                            {img.prompt || "Image"}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+
+                    {visibleDocs.map((doc) => (
+                      <button
+                        key={`doc-${doc.id}`}
+                        type="button"
+                        onClick={() => {
+                          setWorkspaceTab("library");
+                          setSearchOverlayOpen(false);
+                        }}
+                        className="flex w-full items-center gap-3.5 rounded-2xl px-1.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#18181b] border border-white/5 text-neutral-300">
+                          <FileText className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[15px] font-medium text-white">
+                            {doc.title}
+                          </div>
+                          <div className="mt-0.5 truncate text-[13px] text-neutral-400">
+                            {doc.snippet}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+
+                    {visibleProjs.map((proj) => (
+                      <button
+                        key={`proj-${proj.id}`}
+                        type="button"
+                        onClick={() => {
+                          onSelectChatProject(proj.id);
+                          setWorkspaceTab("projects");
+                          setSearchOverlayOpen(false);
+                        }}
+                        className="flex w-full items-center gap-3.5 rounded-2xl px-1.5 py-2.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#18181b] border border-white/5 text-neutral-300">
+                          <FolderKanban className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[15px] font-medium text-white">
+                            {proj.name}
+                          </div>
+                          <div className="mt-0.5 truncate text-[13px] text-neutral-400">
+                            {proj.description || "Project workspace"}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Bottom Search Input Pill + Circular Close Button */}
+          <div className="shrink-0 flex items-center gap-2.5 px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-black">
+            <div className="flex flex-1 items-center gap-3 rounded-full border border-white/10 bg-[#1e1e21] px-4 py-3 focus-within:border-white/25 transition-colors">
+              <Search className="h-5 w-5 text-neutral-400 shrink-0" />
+              <input
+                ref={searchOverlayInputRef}
+                type="text"
+                value={searchOverlayQuery}
+                onChange={(e) => setSearchOverlayQuery(e.target.value)}
+                placeholder="Search"
+                aria-label="Search"
+                className="w-full bg-transparent text-[15px] text-white placeholder:text-neutral-400 focus:outline-none"
+              />
+              {searchOverlayQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOverlayQuery("");
+                    searchOverlayInputRef.current?.focus();
+                  }}
+                  aria-label="Clear search query"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neutral-500 text-black hover:bg-neutral-300 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSearchOverlayOpen(false)}
+              aria-label="Close search"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#1e1e21] text-neutral-200 hover:bg-[#2a2a2e] hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <MemorySettingsModal
         open={memoryOpen}

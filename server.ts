@@ -6,9 +6,14 @@ import { type Part } from "@google/genai";
 import { getAiClient, getGeminiApiKey } from "./server/gemini.ts";
 import {
   buildStructuredResearchReport,
+  clearSearchHistory,
+  compareAndRecommendOptions,
+  getSearchHistoryState,
   performLiveWebSearch,
+  setSearchHistoryEnabled,
   type WebSearchResult,
 } from "./server/webSearch.ts";
+import { buildFullGithubSourceZipBuffer } from "./server/githubExport.ts";
 import { tryDeterministicLocalUtility } from "./server/localAssistant.ts";
 import {
   formatFriendlyAiError,
@@ -75,6 +80,16 @@ import {
   rollbackWorkflowVersion,
   startAutonomousScheduler,
 } from "./server/autonomousWorker.ts";
+import {
+  evaluatePracticeExercise,
+  exportTrainingDatasetJsonl,
+  getUniversalLearningOverview,
+  ingestKnowledgeEntry,
+  registerDynamicDomainOrSkill,
+  runIsolatedCodeSandbox,
+  runTokenizerAndDatasetPrep,
+  searchUniversalKnowledge,
+} from "./server/universalLearning.ts";
 import {
   analyzeMatchDataset,
   fetchPublicGamingStats,
@@ -187,7 +202,7 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  // Live Web Search Endpoint
+  // Live Web Search, Option Comparison & Toggleable History Endpoints
   app.post("/api/search", async (req, res) => {
     try {
       const { query } = req.body as { query?: string };
@@ -201,6 +216,43 @@ async function createApp(): Promise<express.Express> {
       const info = formatFriendlyAiError(err);
       res.status(info.status).json({ error: info.friendlyMessage });
     }
+  });
+
+  app.post("/api/search/compare", async (req, res) => {
+    try {
+      const { query, deepRead = false } = req.body as {
+        query?: string;
+        deepRead?: boolean;
+      };
+      if (!query || !query.trim()) {
+        res.status(400).json({ error: "Comparison query is required." });
+        return;
+      }
+      const report = await compareAndRecommendOptions(query.trim(), {
+        deepRead: Boolean(deepRead),
+      });
+      res.json({ ok: true, report });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Comparison failed.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get("/api/search/history", (_req, res) => {
+    res.json({ ok: true, ...getSearchHistoryState() });
+  });
+
+  app.put("/api/search/history/config", (req, res) => {
+    const { enabled } = req.body as { enabled?: boolean };
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ error: "Boolean 'enabled' is required." });
+      return;
+    }
+    res.json({ ok: true, ...setSearchHistoryEnabled(enabled) });
+  });
+
+  app.delete("/api/search/history", (_req, res) => {
+    res.json({ ok: true, ...clearSearchHistory() });
   });
 
   // Unified AETHER Chat Endpoint (Intelligence Core + Model Router + Search + Memory + Cancellation)
@@ -1541,6 +1593,177 @@ async function createApp(): Promise<express.Express> {
       res.json({ ok: true, ...report });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "Inspection failed." });
+    }
+  });
+
+  // Universal Learning, Knowledge DB, Tokenizer, Sandbox & Practice Evaluator
+  app.get("/api/learning/universal/overview", (_req, res) => {
+    res.json({ ok: true, ...getUniversalLearningOverview() });
+  });
+
+  app.get("/api/learning/universal/knowledge/search", (req, res) => {
+    const q = String(req.query.q || "").trim();
+    const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
+    res.json({ ok: true, query: q, hits: searchUniversalKnowledge(q, limit) });
+  });
+
+  app.post("/api/learning/universal/knowledge", (req, res) => {
+    try {
+      const body = req.body as {
+        title?: string;
+        domain?: string;
+        sourceKind?: "book" | "paper" | "documentation" | "course" | "dataset" | "web" | "code" | "experiment";
+        level?: "basic" | "intermediate" | "advanced";
+        content?: string;
+        citation?: string;
+        sourceUrl?: string;
+        tags?: string[];
+        verified?: boolean;
+      };
+      const outcome = ingestKnowledgeEntry({
+        title: body.title || "",
+        domain: body.domain || "General Knowledge",
+        sourceKind: body.sourceKind,
+        level: body.level,
+        content: body.content || "",
+        citation: body.citation,
+        sourceUrl: body.sourceUrl,
+        tags: Array.isArray(body.tags) ? body.tags : undefined,
+        verified: Boolean(body.verified),
+      });
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to store knowledge entry." });
+    }
+  });
+
+  app.post("/api/learning/universal/domains", (req, res) => {
+    try {
+      const body = req.body as {
+        category?: string;
+        name?: string;
+        skills?: string[];
+        targetLevel?: "basic" | "intermediate" | "advanced";
+        disclaimer?: string;
+      };
+      const domain = registerDynamicDomainOrSkill({
+        category: body.category,
+        name: body.name || "",
+        skills: Array.isArray(body.skills) ? body.skills : [],
+        targetLevel: body.targetLevel,
+        disclaimer: body.disclaimer,
+      });
+      res.json({ ok: true, domain });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to register domain." });
+    }
+  });
+
+  app.post("/api/learning/universal/tokenize", (req, res) => {
+    try {
+      const { customText } = req.body as { customText?: string };
+      const report = runTokenizerAndDatasetPrep(customText);
+      res.json({ ok: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Tokenization failed." });
+    }
+  });
+
+  app.post("/api/learning/universal/sandbox", (req, res) => {
+    try {
+      const { code } = req.body as { code?: string };
+      if (!code || typeof code !== "string") {
+        res.status(400).json({ error: "JavaScript code string is required." });
+        return;
+      }
+      const result = runIsolatedCodeSandbox(code);
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Sandbox execution failed." });
+    }
+  });
+
+  app.get("/api/learning/universal/dataset.jsonl", (req, res) => {
+    const modeParam = String(req.query.mode || "all").toLowerCase();
+    const mode =
+      modeParam === "sft" || modeParam === "reasoning" ? modeParam : "all";
+    const jsonl = exportTrainingDatasetJsonl(mode);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="aether-universal-${mode}.jsonl"`
+    );
+    res.send(jsonl);
+  });
+
+  app.get("/api/system/export-github.zip", async (_req, res) => {
+    try {
+      const { buffer } = await buildFullGithubSourceZipBuffer();
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="aether-github-source.zip"'
+      );
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : "Failed to package GitHub source ZIP.",
+      });
+    }
+  });
+
+  app.get("/api/learning/universal/dataset.jsonl", (req, res) => {
+    const modeParam = String(req.query.mode || "all").toLowerCase();
+    const mode =
+      modeParam === "sft" || modeParam === "reasoning" ? modeParam : "all";
+    const jsonl = exportTrainingDatasetJsonl(mode);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="aether-universal-${mode}.jsonl"`
+    );
+    res.send(jsonl);
+  });
+
+  app.get("/api/system/export-github.zip", async (_req, res) => {
+    try {
+      const { buffer } = await buildFullGithubSourceZipBuffer();
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="aether-github-source.zip"'
+      );
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : "Failed to package GitHub source ZIP.",
+      });
+    }
+  });
+
+  app.post("/api/learning/universal/evaluate", (req, res) => {
+    try {
+      const body = req.body as {
+        domain?: string;
+        exerciseType?: "algorithm_sandbox" | "math_verification" | "knowledge_recall";
+        submission?: string;
+      };
+      const exerciseType =
+        body.exerciseType === "algorithm_sandbox" ||
+        body.exerciseType === "math_verification" ||
+        body.exerciseType === "knowledge_recall"
+          ? body.exerciseType
+          : "knowledge_recall";
+      const evaluation = evaluatePracticeExercise({
+        domain: body.domain || "Technology & Computing",
+        exerciseType,
+        submission: body.submission || "",
+      });
+      res.json({ ok: true, evaluation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Practice evaluation failed." });
     }
   });
 

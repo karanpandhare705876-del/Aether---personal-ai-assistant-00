@@ -6,17 +6,22 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  Code2,
   Cpu,
+  Database,
+  Download,
   ExternalLink,
   FlaskConical,
   Gauge,
   Globe,
+  GraduationCap,
   Layers,
   Loader2,
   Play,
   Plug,
   RefreshCw,
   RotateCcw,
+  Search,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -143,7 +148,147 @@ interface IntelligenceLabViewProps {
   onOpenIntegrations: () => void;
 }
 
-type LabSubTab = "worker" | "research" | "experiments" | "performance";
+type LabSubTab = "worker" | "universal" | "research" | "experiments" | "performance";
+
+interface UniversalKnowledgeEntryView {
+  id: string;
+  title: string;
+  domain: string;
+  sourceKind: string;
+  level: string;
+  content: string;
+  citation: string;
+  sourceUrl?: string;
+  version: number;
+  verified: boolean;
+}
+
+interface UniversalDomainView {
+  id: string;
+  category: string;
+  name: string;
+  skills: string[];
+  proficiency: string;
+  practiceCount: number;
+  lastScore: number | null;
+  status: string;
+  disclaimer?: string;
+  knowledgeGaps: string[];
+  addedDynamically: boolean;
+}
+
+interface TrainingStageView {
+  stage: number;
+  name: string;
+  status: string;
+  detail: string;
+  distinction: string;
+}
+
+interface PracticeEvalView {
+  id: string;
+  domain: string;
+  exerciseTitle: string;
+  passed: boolean;
+  score: number;
+  expectedSummary: string;
+  actualSummary: string;
+  latencyMs: number;
+}
+
+interface TokenizerReportView {
+  totalDocuments: number;
+  totalCharacters: number;
+  totalTokens: number;
+  uniqueVocabularySize: number;
+  compressionRatio: number;
+  sampleTokens: Array<{ token: string; id: number; freq: number }>;
+  cleanedDatasetRecords: number;
+  deduplicatedSkipped: number;
+  jsonlPreview: string;
+}
+
+interface SandboxResultView {
+  allowed: boolean;
+  ok: boolean;
+  stdout: string;
+  result: string;
+  error?: string;
+  durationMs: number;
+}
+
+interface UniversalOverviewView {
+  knowledgeCount: number;
+  verifiedKnowledgeCount: number;
+  contradictions: Array<{
+    entryATitle: string;
+    entryBTitle: string;
+    reason: string;
+  }>;
+  domains: UniversalDomainView[];
+  knowledgeEntries: UniversalKnowledgeEntryView[];
+  knowledgeGraph?: {
+    nodeCount: number;
+    edgeCount: number;
+    domainsCount: number;
+    topEdges: Array<{
+      sourceId: string;
+      targetId: string;
+      sharedConcepts: string[];
+      weight: number;
+    }>;
+  };
+  multimodalRegistry?: Array<{
+    modality: string;
+    formats: string[];
+    indexedEntries: number;
+    pipelineStatus: string;
+    notes: string;
+  }>;
+  trainingStages: TrainingStageView[];
+  evaluations: PracticeEvalView[];
+}
+
+interface OptionComparisonItemView {
+  title: string;
+  url: string;
+  source: string;
+  summary: string;
+  pricingCue: string;
+  licenseOrOpenSource: string;
+  reliabilityScore: number;
+  publishedAt?: string;
+  pros: string[];
+  caveats: string[];
+}
+
+interface OptionComparisonReportView {
+  query: string;
+  intent: string;
+  fetchedAt: number;
+  options: OptionComparisonItemView[];
+  recommendations: {
+    bestOverall: OptionComparisonItemView | null;
+    bestFree: OptionComparisonItemView | null;
+    bestPerformance: OptionComparisonItemView | null;
+    bestValue: OptionComparisonItemView | null;
+    bestAlternative: OptionComparisonItemView | null;
+  };
+  conflictNotes: string[];
+  errors: string[];
+  disclaimer: string;
+}
+
+interface SearchHistoryStateView {
+  enabled: boolean;
+  items: Array<{
+    id: string;
+    query: string;
+    intent: string;
+    resultCount: number;
+    searchedAt: number;
+  }>;
+}
 
 interface SystemHealthView {
   ok: boolean;
@@ -260,6 +405,20 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   const [researchQuery, setResearchQuery] = useState("");
   const [runningResearch, setRunningResearch] = useState(false);
   const [researchReport, setResearchReport] = useState<ResearchReportView | null>(null);
+  const [comparingOptions, setComparingOptions] = useState(false);
+  const [deepCompareRead, setDeepCompareRead] = useState(false);
+  const [comparisonReport, setComparisonReport] = useState<OptionComparisonReportView | null>(null);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryStateView>({
+    enabled: true,
+    items: [],
+  });
+  const [comparingOptions, setComparingOptions] = useState(false);
+  const [deepCompareRead, setDeepCompareRead] = useState(false);
+  const [comparisonReport, setComparisonReport] = useState<OptionComparisonReportView | null>(null);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryStateView>({
+    enabled: true,
+    items: [],
+  });
 
   const [datasetInput, setDatasetInput] = useState(DEFAULT_SAMPLE_DATASET);
   const [datasetFilename, setDatasetFilename] = useState("metrics.csv");
@@ -279,6 +438,34 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
   const [experimentResults, setExperimentResults] = useState<ExperimentResultItem[]>([]);
   const [improvingWfId, setImprovingWfId] = useState<string | null>(null);
 
+  // Universal Learning & Training State
+  const [universalOverview, setUniversalOverview] = useState<UniversalOverviewView | null>(null);
+  const [kbQuery, setKbQuery] = useState("");
+  const [kbHits, setKbHits] = useState<Array<{ entry: UniversalKnowledgeEntryView; score: number }> | null>(null);
+  const [kbTitle, setKbTitle] = useState("");
+  const [kbDomain, setKbDomain] = useState("Technology & Computing");
+  const [kbContent, setKbContent] = useState("");
+  const [kbCitation, setKbCitation] = useState("");
+  const [savingKb, setSavingKb] = useState(false);
+
+  const [newDomainName, setNewDomainName] = useState("");
+  const [newDomainCategory, setNewDomainCategory] = useState("Dynamic Custom Field");
+  const [newDomainSkills, setNewDomainSkills] = useState("");
+  const [addingDomain, setAddingDomain] = useState(false);
+
+  const [tokenizerCustomText, setTokenizerCustomText] = useState("");
+  const [tokenizerReport, setTokenizerReport] = useState<TokenizerReportView | null>(null);
+  const [runningTokenizer, setRunningTokenizer] = useState(false);
+
+  const [sandboxCode, setSandboxCode] = useState(
+    "function solve(n) {\n  let a = 0, b = 1;\n  for (let i = 0; i < n; i++) [a, b] = [b, a + b];\n  return a;\n}\nconsole.log('fib(10)=', solve(10));\nsolve(10);"
+  );
+  const [sandboxOutput, setSandboxOutput] = useState<SandboxResultView | null>(null);
+  const [runningSandbox, setRunningSandbox] = useState(false);
+  const [evalType, setEvalType] = useState<"algorithm_sandbox" | "math_verification" | "knowledge_recall">("algorithm_sandbox");
+  const [evalSubmission, setEvalSubmission] = useState("function solve(n){let a=0,b=1;for(let i=0;i<n;i++)[a,b]=[b,a+b];return a;}");
+  const [runningEval, setRunningEval] = useState(false);
+
   // Live Performance Snapshot
   const [perfSnap, setPerfSnap] = useState<PerformanceSnapshot>(() =>
     performanceManager.getSnapshot()
@@ -290,10 +477,12 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
 
   const refreshOverview = useCallback(async () => {
     try {
-      const [overviewRes, skillsRes, healthRes] = await Promise.allSettled([
+      const [overviewRes, skillsRes, healthRes, universalRes, historyRes] = await Promise.allSettled([
         fetch("/api/intelligence/overview"),
         fetch("/api/learning/skills"),
         fetch("/api/system/health"),
+        fetch("/api/learning/universal/overview"),
+        fetch("/api/search/history"),
       ]);
 
       if (overviewRes.status === "fulfilled") {
@@ -324,6 +513,21 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
       if (healthRes.status === "fulfilled" && healthRes.value.ok) {
         const hData = (await healthRes.value.json()) as SystemHealthView;
         if (hData.ok) setSystemHealth(hData);
+      }
+
+      if (universalRes.status === "fulfilled" && universalRes.value.ok) {
+        const uData = (await universalRes.value.json()) as UniversalOverviewView & { ok?: boolean };
+        if (uData.ok) setUniversalOverview(uData);
+      }
+
+      if (historyRes.status === "fulfilled" && historyRes.value.ok) {
+        const shData = (await historyRes.value.json()) as SearchHistoryStateView & { ok?: boolean };
+        if (shData.ok) {
+          setSearchHistory({
+            enabled: shData.enabled,
+            items: Array.isArray(shData.items) ? shData.items : [],
+          });
+        }
       }
     } catch (err) {
       setNotice({
@@ -629,6 +833,7 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
         throw new Error(data.error || "Deep research failed.");
       }
       setResearchReport(data.report);
+      void refreshOverview();
     } catch (err) {
       setNotice({
         type: "error",
@@ -636,6 +841,66 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
       });
     } finally {
       setRunningResearch(false);
+    }
+  };
+
+  const handleCompareOptions = async () => {
+    if (!researchQuery.trim()) return;
+    setComparingOptions(true);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/search/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: researchQuery.trim(),
+          deepRead: deepCompareRead,
+        }),
+      });
+      const data = (await resp.json()) as {
+        report?: OptionComparisonReportView;
+        error?: string;
+      };
+      if (!resp.ok || !data.report) {
+        throw new Error(data.error || "Option comparison failed.");
+      }
+      setComparisonReport(data.report);
+      void refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Comparison failed.",
+      });
+    } finally {
+      setComparingOptions(false);
+    }
+  };
+
+  const handleToggleSearchHistory = async (enabled: boolean) => {
+    try {
+      const resp = await fetch("/api/search/history/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as SearchHistoryStateView;
+        setSearchHistory({ enabled: data.enabled, items: data.items });
+      }
+    } catch {
+      // Ignore network hiccup
+    }
+  };
+
+  const handleClearSearchHistory = async () => {
+    try {
+      const resp = await fetch("/api/search/history", { method: "DELETE" });
+      if (resp.ok) {
+        const data = (await resp.json()) as SearchHistoryStateView;
+        setSearchHistory({ enabled: data.enabled, items: data.items });
+      }
+    } catch {
+      // Ignore network hiccup
     }
   };
 
@@ -745,6 +1010,165 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
     }
   };
 
+  const handleSearchUniversalKb = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kbQuery.trim()) {
+      setKbHits(null);
+      return;
+    }
+    try {
+      const resp = await fetch(
+        `/api/learning/universal/knowledge/search?q=${encodeURIComponent(kbQuery.trim())}&limit=8`
+      );
+      if (resp.ok) {
+        const d = (await resp.json()) as {
+          hits?: Array<{ entry: UniversalKnowledgeEntryView; score: number }>;
+        };
+        setKbHits(d.hits ?? []);
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleIngestKnowledge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kbTitle.trim() || !kbContent.trim()) return;
+    setSavingKb(true);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/learning/universal/knowledge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: kbTitle.trim(),
+          domain: kbDomain.trim() || "General Knowledge",
+          content: kbContent.trim(),
+          citation: kbCitation.trim() || undefined,
+          verified: true,
+        }),
+      });
+      const data = (await resp.json()) as { action?: string; error?: string };
+      if (!resp.ok) throw new Error(data.error || "Failed to store entry.");
+      setKbTitle("");
+      setKbContent("");
+      setKbCitation("");
+      setNotice({
+        type: "ok",
+        text:
+          data.action === "duplicate_skipped"
+            ? "Duplicate knowledge entry skipped via SHA-256 verification."
+            : `Knowledge entry ${data.action === "updated" ? "version updated" : "indexed"} cleanly.`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Could not add knowledge.",
+      });
+    } finally {
+      setSavingKb(false);
+    }
+  };
+
+  const handleRegisterDynamicDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDomainName.trim()) return;
+    setAddingDomain(true);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/learning/universal/domains", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newDomainName.trim(),
+          category: newDomainCategory.trim() || "Dynamic Custom Field",
+          skills: newDomainSkills
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        }),
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) throw new Error(data.error || "Failed to register subject.");
+      setNewDomainName("");
+      setNewDomainSkills("");
+      setNotice({
+        type: "ok",
+        text: "Added subject & generated 3-stage study plan without rebuilding.",
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Domain expansion failed.",
+      });
+    } finally {
+      setAddingDomain(false);
+    }
+  };
+
+  const handleRunTokenizer = async () => {
+    setRunningTokenizer(true);
+    try {
+      const resp = await fetch("/api/learning/universal/tokenize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customText: tokenizerCustomText.trim() || undefined }),
+      });
+      const data = (await resp.json()) as { report?: TokenizerReportView };
+      if (resp.ok && data.report) setTokenizerReport(data.report);
+    } finally {
+      setRunningTokenizer(false);
+    }
+  };
+
+  const handleRunSandbox = async () => {
+    if (!sandboxCode.trim()) return;
+    setRunningSandbox(true);
+    try {
+      const resp = await fetch("/api/learning/universal/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: sandboxCode }),
+      });
+      const data = (await resp.json()) as { result?: SandboxResultView };
+      if (resp.ok && data.result) setSandboxOutput(data.result);
+    } finally {
+      setRunningSandbox(false);
+    }
+  };
+
+  const handleRunPracticeEvaluation = async () => {
+    setRunningEval(true);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/learning/universal/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domain: "Technology & Computing",
+          exerciseType: evalType,
+          submission: evalSubmission,
+        }),
+      });
+      const data = (await resp.json()) as { evaluation?: PracticeEvalView; error?: string };
+      if (!resp.ok || !data.evaluation) throw new Error(data.error || "Evaluation failed.");
+      setNotice({
+        type: data.evaluation.passed ? "ok" : "error",
+        text: `${data.evaluation.exerciseTitle}: ${data.evaluation.score}% (${data.evaluation.actualSummary})`,
+      });
+      await refreshOverview();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : "Practice check failed.",
+      });
+    } finally {
+      setRunningEval(false);
+    }
+  };
+
   return (
     <div className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-8 text-neutral-100">
       <div className="mx-auto w-full max-w-5xl space-y-6">
@@ -831,6 +1255,7 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
           {(
             [
               { id: "worker", label: "Autonomous Worker", icon: Bot },
+              { id: "universal", label: "Universal Learning & Training", icon: GraduationCap },
               { id: "research", label: "Research & Multi-Agent", icon: Globe },
               { id: "experiments", label: "Experiments, Twin & Audit", icon: FlaskConical },
               { id: "performance", label: "Performance & Tracker", icon: Gauge },
@@ -1315,6 +1740,462 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
           </div>
         )}
 
+        {/* TAB 1B: Universal Learning, Knowledge DB, Tokenizer, Sandbox & Training Registry */}
+        {subTab === "universal" && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Universal Knowledge Database + Semantic Search */}
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Database className="h-4 w-4 text-sky-400" />
+                    <span>
+                      Universal Knowledge DB ({universalOverview?.knowledgeCount ?? 0} entries)
+                    </span>
+                  </h2>
+                  <span className="text-[11px] font-mono text-emerald-300">
+                    {universalOverview?.verifiedKnowledgeCount ?? 0} verified
+                  </span>
+                </div>
+
+                <form onSubmit={handleSearchUniversalKb} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={kbQuery}
+                    onChange={(e) => setKbQuery(e.target.value)}
+                    placeholder="Semantic TF-IDF search across all domains..."
+                    className="flex-1 min-h-[38px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>Search</span>
+                  </button>
+                </form>
+
+                {kbHits && (
+                  <div className="space-y-2 rounded-xl border border-sky-500/30 bg-sky-950/15 p-3">
+                    <div className="flex items-center justify-between text-[11px] text-sky-300 font-mono">
+                      <span>SEMANTIC MATCHES ({kbHits.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => setKbHits(null)}
+                        className="text-neutral-400 hover:text-white cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    {kbHits.map((h) => (
+                      <div key={h.entry.id} className="rounded-lg bg-black/70 p-2.5 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2 font-medium text-white">
+                          <span>{h.entry.title}</span>
+                          <span className="font-mono text-[10px] text-sky-300 tabular-nums">
+                            score {h.score}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-300">{h.entry.content}</p>
+                        <p className="text-[10px] text-neutral-500">Citation: {h.entry.citation}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleIngestKnowledge} className="space-y-2 border-t border-neutral-800 pt-3">
+                  <div className="text-xs font-medium text-neutral-200">
+                    Ingest Textbook / Doc / Research Knowledge
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={kbTitle}
+                      onChange={(e) => setKbTitle(e.target.value)}
+                      placeholder="Topic title..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={kbDomain}
+                      onChange={(e) => setKbDomain(e.target.value)}
+                      placeholder="Domain (e.g. Robotics, Biology)..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={kbContent}
+                    onChange={(e) => setKbContent(e.target.value)}
+                    placeholder="Verified knowledge summary, equations, or documentation..."
+                    className="w-full rounded-xl border border-neutral-800 bg-black p-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={kbCitation}
+                      onChange={(e) => setKbCitation(e.target.value)}
+                      placeholder="Source citation / reference..."
+                      className="flex-1 min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingKb || !kbTitle.trim() || !kbContent.trim()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      {savingKb ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
+                      <span>Store &amp; Index</span>
+                    </button>
+                  </div>
+                </form>
+
+                {universalOverview && universalOverview.contradictions.length > 0 && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-3 text-xs space-y-1">
+                    <div className="font-medium text-amber-300">
+                      Detected Contradictions ({universalOverview.contradictions.length})
+                    </div>
+                    {universalOverview.contradictions.slice(0, 3).map((c, idx) => (
+                      <div key={idx} className="text-[11px] text-neutral-300">
+                        • {c.entryATitle} vs {c.entryBTitle}: {c.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Dynamic Domain & Skill Expansion */}
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <GraduationCap className="h-4 w-4 text-sky-400" />
+                    <span>
+                      Dynamic Domain &amp; Skill Registry ({universalOverview?.domains.length ?? 0})
+                    </span>
+                  </h2>
+                  <p className="mt-1 text-xs text-neutral-400">
+                    Add any new technology, programming language, science, or trade at runtime without rebuilding the system.
+                  </p>
+                </div>
+
+                <form onSubmit={handleRegisterDynamicDomain} className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newDomainName}
+                      onChange={(e) => setNewDomainName(e.target.value)}
+                      placeholder="New subject (e.g. Quantum Cryptography)..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newDomainCategory}
+                      onChange={(e) => setNewDomainCategory(e.target.value)}
+                      placeholder="Category..."
+                      className="min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={newDomainSkills}
+                      onChange={(e) => setNewDomainSkills(e.target.value)}
+                      placeholder="Comma-separated skills (e.g. Lattice Math, QKD)..."
+                      className="flex-1 min-h-[36px] rounded-xl border border-neutral-800 bg-black px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={addingDomain || !newDomainName.trim()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      {addingDomain ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      <span>Add Subject</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {universalOverview?.domains.map((dom) => (
+                    <div
+                      key={dom.id}
+                      className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-white">{dom.name}</div>
+                          <div className="text-[10px] font-mono text-neutral-400">
+                            {dom.category} · {dom.proficiency.toUpperCase()} · {dom.practiceCount} evals
+                            {dom.lastScore !== null ? ` · last ${dom.lastScore}%` : ""}
+                          </div>
+                        </div>
+                        <span className="rounded-md border border-sky-500/35 bg-sky-950/30 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                          {dom.status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-neutral-300">
+                        Skills: {dom.skills.join(" · ")}
+                      </div>
+                      {dom.disclaimer && (
+                        <div className="text-[10px] text-amber-300">{dom.disclaimer}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+
+            {/* Sandbox Execution + Corpus Tokenizer & SFT JSONL Exporter */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Code2 className="h-4 w-4 text-sky-400" />
+                    <span>Isolated Node VM Code Sandbox &amp; Evaluator</span>
+                  </h2>
+                  <button
+                    type="button"
+                    disabled={runningSandbox}
+                    onClick={() => void handleRunSandbox()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    {runningSandbox ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                    <span>Run Sandbox</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={5}
+                  value={sandboxCode}
+                  onChange={(e) => setSandboxCode(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-800 bg-black p-2.5 font-mono text-xs text-neutral-100 focus:outline-none"
+                />
+                {sandboxOutput && (
+                  <div className="rounded-xl border border-neutral-800 bg-black p-3 font-mono text-[11px] space-y-1">
+                    <div className={sandboxOutput.ok ? "text-emerald-400" : "text-rose-400"}>
+                      {sandboxOutput.ok ? "SANDBOX OK" : "BLOCKED / ERROR"} · {sandboxOutput.durationMs}ms
+                    </div>
+                    {sandboxOutput.stdout && <pre className="text-neutral-300">{sandboxOutput.stdout}</pre>}
+                    {sandboxOutput.result && <div className="text-sky-300">Result: {sandboxOutput.result}</div>}
+                    {sandboxOutput.error && <div className="text-rose-300">{sandboxOutput.error}</div>}
+                  </div>
+                )}
+
+                <div className="border-t border-neutral-800 pt-3 space-y-2">
+                  <div className="text-xs font-medium text-neutral-200">
+                    Deterministic Practice Verification (Updates Domain Mastery)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      aria-label="Practice evaluation type"
+                      value={evalType}
+                      onChange={(e) => {
+                        const t = e.target.value as "algorithm_sandbox" | "math_verification" | "knowledge_recall";
+                        setEvalType(t);
+                        setEvalSubmission(
+                          t === "math_verification"
+                            ? "62"
+                            : t === "knowledge_recall"
+                            ? "Transformer cosine attention architecture"
+                            : "function solve(n){let a=0,b=1;for(let i=0;i<n;i++)[a,b]=[b,a+b];return a;}"
+                        );
+                      }}
+                      className="min-h-[34px] rounded-xl border border-neutral-800 bg-black px-2.5 text-xs text-white focus:outline-none"
+                    >
+                      <option value="algorithm_sandbox">Algorithm Sandbox</option>
+                      <option value="math_verification">Math Precision</option>
+                      <option value="knowledge_recall">Knowledge Recall</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={evalSubmission}
+                      onChange={(e) => setEvalSubmission(e.target.value)}
+                      className="flex-1 min-h-[34px] rounded-xl border border-neutral-800 bg-black px-3 text-xs text-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={runningEval}
+                      onClick={() => void handleRunPracticeEvaluation()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                    >
+                      {runningEval ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                      <span>Verify</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* Corpus Tokenizer & SFT JSONL Exporter */}
+              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Layers className="h-4 w-4 text-sky-400" />
+                    <span>Corpus Tokenizer &amp; SFT JSONL Prep</span>
+                  </h2>
+                  <button
+                    type="button"
+                    disabled={runningTokenizer}
+                    onClick={() => void handleRunTokenizer()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    {runningTokenizer ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                    <span>Tokenize Corpus</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={tokenizerCustomText}
+                  onChange={(e) => setTokenizerCustomText(e.target.value)}
+                  placeholder="Optional extra corpus paragraph to tokenize alongside Knowledge DB..."
+                  className="w-full rounded-xl border border-neutral-800 bg-black p-2.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+                />
+                {tokenizerReport ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Tokens</div>
+                        <div className="text-white font-semibold">{tokenizerReport.totalTokens}</div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Vocab Size</div>
+                        <div className="text-white font-semibold">{tokenizerReport.uniqueVocabularySize}</div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">SFT Records</div>
+                        <div className="text-white font-semibold">{tokenizerReport.cleanedDatasetRecords}</div>
+                      </div>
+                      <div className="rounded-lg border border-neutral-800 bg-black p-2">
+                        <div className="text-neutral-500">Dedup Skipped</div>
+                        <div className="text-white font-semibold">{tokenizerReport.deduplicatedSkipped}</div>
+                      </div>
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded-xl border border-neutral-800 bg-black p-2.5 font-mono text-[10px] text-neutral-300">
+                      {tokenizerReport.jsonlPreview}
+                    </pre>
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400">
+                    Click &ldquo;Tokenize Corpus&rdquo; to compute vocabulary frequencies, remove SHA-256 duplicates, and build cleaned SFT JSONL records for external PyTorch/Ollama training.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-2 border-t border-neutral-800 pt-3">
+                  <a
+                    href="/api/learning/universal/dataset.jsonl?mode=all"
+                    download="aether-universal-all.jsonl"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export SFT &amp; Reasoning JSONL</span>
+                  </a>
+                  <a
+                    href="/api/system/export-github.zip"
+                    download="aether-github-source.zip"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3 py-1 text-xs font-medium text-white hover:border-neutral-500 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export GitHub Source ZIP</span>
+                  </a>
+                </div>
+              </section>
+            </div>
+
+            {/* Knowledge Graph & Multimodal Dataset Registry */}
+            {universalOverview && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-white">
+                      Cross-Domain Knowledge Graph
+                    </h2>
+                    <span className="font-mono text-[11px] text-sky-300 tabular-nums">
+                      {universalOverview.knowledgeGraph?.nodeCount ?? 0} nodes ·{" "}
+                      {universalOverview.knowledgeGraph?.edgeCount ?? 0} links ·{" "}
+                      {universalOverview.knowledgeGraph?.domainsCount ?? 0} domains
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {(universalOverview.knowledgeGraph?.topEdges ?? []).map((edge, idx) => {
+                      const src = universalOverview.knowledgeEntries.find((e) => e.id === edge.sourceId);
+                      const dst = universalOverview.knowledgeEntries.find((e) => e.id === edge.targetId);
+                      return (
+                        <div
+                          key={`${edge.sourceId}-${edge.targetId}-${idx}`}
+                          className="rounded-xl border border-neutral-800 bg-black px-3 py-2 text-[11px]"
+                        >
+                          <div className="font-medium text-white">
+                            {src?.title ?? edge.sourceId} ↔ {dst?.title ?? edge.targetId}
+                          </div>
+                          <div className="text-[10px] font-mono text-neutral-400">
+                            Weight {edge.weight} · Shared:{" "}
+                            {edge.sharedConcepts.length > 0
+                              ? edge.sharedConcepts.join(", ")
+                              : "Same domain cluster"}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+                  <h2 className="text-sm font-semibold text-white">
+                    Multimodal Training Dataset Registry
+                  </h2>
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {(universalOverview.multimodalRegistry ?? []).map((mod) => (
+                      <div
+                        key={mod.modality}
+                        className="rounded-xl border border-neutral-800 bg-black p-2.5 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white uppercase font-mono text-[11px]">
+                            {mod.modality.replace("_", " / ")}
+                          </span>
+                          <span className="rounded-md border border-neutral-700 bg-[#141416] px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                            {mod.pipelineStatus}
+                          </span>
+                        </div>
+                        <div className="text-[10px] font-mono text-neutral-400">
+                          {mod.indexedEntries} indexed · {mod.formats.join(", ")}
+                        </div>
+                        <p className="text-[11px] text-neutral-400">{mod.notes}</p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {/* Honest 12-Stage AI Training Pipeline Status Tracker */}
+            <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  12-Stage Independent AI Training Pipeline (Honest Verification Status)
+                </h2>
+                <p className="mt-1 text-xs text-neutral-400">
+                  Explicitly separates Knowledge DB updates, sandbox practice, and dataset preparation from GPU neural model weight training.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {universalOverview?.trainingStages.map((st) => (
+                  <div
+                    key={st.stage}
+                    className="rounded-xl border border-neutral-800 bg-black p-3 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-white">
+                      <span>{st.name}</span>
+                      <span className="rounded-md border border-neutral-700 bg-[#141416] px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                        {st.status}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-neutral-500 uppercase">
+                      {st.distinction}
+                    </div>
+                    <p className="text-[11px] text-neutral-400">{st.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
         {/* TAB 2: Collective Multi-Agent & Structured Deep Research */}
         {subTab === "research" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1435,27 +2316,97 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                 </p>
               </div>
 
-              <form onSubmit={handleRunResearch} className="flex gap-2">
-                <input
-                  type="text"
-                  value={researchQuery}
-                  onChange={(e) => setResearchQuery(e.target.value)}
-                  placeholder="Topic or technical claim to verify..."
-                  className="flex-1 min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={runningResearch || !researchQuery.trim()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
-                >
-                  {runningResearch ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Globe className="h-3.5 w-3.5" />
-                  )}
-                  <span>Verify</span>
-                </button>
+              <form onSubmit={handleRunResearch} className="space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={researchQuery}
+                    onChange={(e) => setResearchQuery(e.target.value)}
+                    placeholder="Topic, software comparison, paper, or claim..."
+                    className="flex-1 min-w-[180px] min-h-[40px] rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-neutral-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={runningResearch || !researchQuery.trim()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    {runningResearch ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Globe className="h-3.5 w-3.5" />
+                    )}
+                    <span>Verify</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={comparingOptions || !researchQuery.trim()}
+                    onClick={() => void handleCompareOptions()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-700 bg-black px-3.5 py-1.5 text-xs font-medium text-white hover:border-neutral-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    {comparingOptions ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>Compare Best Options</span>
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] text-neutral-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deepCompareRead}
+                    onChange={(e) => setDeepCompareRead(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-white"
+                  />
+                  <span>Include safe public page excerpt verification (when comparing)</span>
+                </label>
               </form>
+
+              {comparisonReport && (
+                <div className="space-y-3 border-t border-neutral-800 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-sky-300">
+                    <span>
+                      INTENT: {comparisonReport.intent.toUpperCase()} · {comparisonReport.options.length} CANDIDATES
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(
+                      [
+                        { label: "Best Overall", item: comparisonReport.recommendations.bestOverall },
+                        { label: "Best Free / Open", item: comparisonReport.recommendations.bestFree },
+                        { label: "Best Performance", item: comparisonReport.recommendations.bestPerformance },
+                        { label: "Best Value", item: comparisonReport.recommendations.bestValue },
+                        { label: "Best Alternative", item: comparisonReport.recommendations.bestAlternative },
+                      ] as Array<{ label: string; item: OptionComparisonItemView | null }>
+                    )
+                      .filter((entry): entry is { label: string; item: OptionComparisonItemView } => entry.item !== null)
+                      .map(({ label, item }) => (
+                        <a
+                          key={`${label}-${item.url}`}
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-xl border border-neutral-800 bg-black p-3 hover:border-neutral-600 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-sky-300 uppercase">
+                            <span>{label}</span>
+                            <span>{item.reliabilityScore}/100</span>
+                          </div>
+                          <div className="text-xs font-semibold text-white truncate">
+                            {item.title}
+                          </div>
+                          <div className="text-[10px] text-neutral-400">
+                            {item.pricingCue} · {item.licenseOrOpenSource}
+                          </div>
+                          <p className="text-[11px] text-neutral-400 line-clamp-2">
+                            {item.summary}
+                          </p>
+                        </a>
+                      ))}
+                  </div>
+                  <p className="text-[10px] text-neutral-500">{comparisonReport.disclaimer}</p>
+                </div>
+              )}
 
               {researchReport && (
                 <div className="space-y-3 border-t border-neutral-800 pt-3">
@@ -1507,6 +2458,49 @@ export const IntelligenceLabView: React.FC<IntelligenceLabViewProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Toggleable & Clearable Search History */}
+              <div className="border-t border-neutral-800 pt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-neutral-200">
+                    Search History ({searchHistory.items.length})
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={searchHistory.enabled}
+                        onChange={(e) => void handleToggleSearchHistory(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-white"
+                      />
+                      <span>Save History</span>
+                    </label>
+                    {searchHistory.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleClearSearchHistory()}
+                        className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {searchHistory.items.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {searchHistory.items.slice(0, 8).map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => setResearchQuery(entry.query)}
+                        className="rounded-lg border border-neutral-800 bg-black px-2.5 py-1 text-[11px] text-neutral-300 hover:border-neutral-600 hover:text-white cursor-pointer"
+                      >
+                        {entry.query}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </section>
 
             {/* CSV / JSON Dataset Analyzer & SVG Distribution Chart */}

@@ -1,4 +1,49 @@
 import type { WebSearchResult } from "./webSearch.ts";
+import { buildKnowledgeGraph, searchUniversalKnowledge } from "./universalLearning.ts";
+
+function tryLinearEquation(input: string): string | null {
+  const cleaned = input
+    .replace(/^(?:solve|find\s+[a-z]|calculate|what\s+is)\s+/i, "")
+    .replace(/\?+$/, "")
+    .replace(/\s+/g, "");
+  // Match simple linear equations of the form ax + b = c or b + ax = c
+  const match = cleaned.match(/^([+-]?\d*(?:\.\d+)?)([a-z])([+-]\d+(?:\.\d+)?)?=([+-]?\d+(?:\.\d+)?)$/i);
+  if (!match) return null;
+  const coeffRaw = match[1];
+  const variable = match[2];
+  const constRaw = match[3] ?? "0";
+  const rhs = Number(match[4]);
+
+  const a = coeffRaw === "" || coeffRaw === "+" ? 1 : coeffRaw === "-" ? -1 : Number(coeffRaw);
+  const b = Number(constRaw);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(rhs) || a === 0) {
+    return null;
+  }
+  const shifted = rhs - b;
+  const x = shifted / a;
+  if (!Number.isFinite(x)) return null;
+  const formatted = Number(x.toFixed(6));
+  const steps = [
+    `**Equation:** \`${cleaned}\``,
+    b !== 0 ? `1. Subtract/move constant: \`${a}${variable} = ${rhs} - (${b}) = ${Number(shifted.toFixed(6))}\`` : null,
+    a !== 1 ? `${b !== 0 ? "2" : "1"}. Divide by ${a}: \`${variable} = ${Number(shifted.toFixed(6))} / ${a}\`` : null,
+    `**Result:** **${variable} = ${formatted}**`,
+  ].filter(Boolean);
+  return steps.join("\n");
+}
+
+function tryPercentageMath(input: string): string | null {
+  const m = input
+    .trim()
+    .toLowerCase()
+    .match(/^(?:what\s+is|calculate|find)?\s*(-?\d+(?:\.\d+)?)\s*%\s*of\s*(-?\d+(?:\.\d+)?)\??$/i);
+  if (!m) return null;
+  const pct = Number(m[1]);
+  const base = Number(m[2]);
+  if (!Number.isFinite(pct) || !Number.isFinite(base)) return null;
+  const out = Number(((pct / 100) * base).toFixed(6));
+  return `\`${pct}% of ${base}\` = (${pct} / 100) × ${base} = **${out}**`;
+}
 
 // Safe recursive-descent arithmetic evaluator (no eval / Function)
 function evaluateMathExpression(expr: string): number | null {
@@ -160,24 +205,20 @@ export interface LocalUtilityOptions {
 }
 
 const IDENTITY_LABELS: Record<string, string> = {
-  aether: "AETHER",
-  aeris: "AERIS",
   mikasa: "Mikasa",
   hinata: "Hinata",
   itachi: "Itachi",
 };
 
 function buildNaturalGreeting(rawLower: string, opts?: LocalUtilityOptions): string {
-  const name = IDENTITY_LABELS[opts?.voiceIdentity ?? "aether"] ?? "AETHER";
+  const name = IDENTITY_LABELS[opts?.voiceIdentity ?? "mikasa"] ?? "AETHER";
 
   if (/^(who are you|tum kaun ho|kaun ho)\b/i.test(rawLower)) {
-    return name === "AETHER"
-      ? "I'm AETHER — your personal AI operating system for conversation, reasoning, research, coding, and voice. What are we working on?"
-      : `I'm ${name}, powered by AETHER's unified intelligence core. Same memory, tools, and reasoning — what's on your mind?`;
+    return `I'm ${name}, powered by AETHER's unified intelligence core. Same memory, tools, and reasoning — what's on your mind?`;
   }
 
   if (/^(what can you do|kya kar sakte ho|help)\b/i.test(rawLower)) {
-    return "Right now locally I can handle math, unit conversions, JSON formatting, word counts, and live web search. Connect an AI model key in Plugins & APIs to unlock full natural conversation, coding, vision, and voice.";
+    return "Right now locally I can handle algebra, percentages, math, unit conversions, JSON formatting, word counts, Universal Knowledge DB lookups, and live multi-source web research.";
   }
 
   if (/^(namaste|kaise ho|kya haal|how are you|sab badhiya|kya chal raha)\b/i.test(rawLower)) {
@@ -211,9 +252,15 @@ export function tryDeterministicLocalUtility(
   const prompt = rawPrompt.trim();
   const lower = prompt.toLowerCase();
 
-  // 1. Unit conversion
+  // 1. Unit conversion & percentage & linear equations
   const conv = tryUnitConversion(prompt);
   if (conv) return { kind: "utility", content: conv };
+
+  const pct = tryPercentageMath(prompt);
+  if (pct) return { kind: "utility", content: pct };
+
+  const linear = tryLinearEquation(prompt);
+  if (linear) return { kind: "utility", content: linear };
 
   // 2. Mathematical calculation
   const mathCandidate = prompt
@@ -241,6 +288,61 @@ export function tryDeterministicLocalUtility(
         ...lines,
       ].join("\n"),
     };
+  }
+
+  // 3b. Local Universal Knowledge DB semantic retrieval + Knowledge Graph cross-linking (offline-capable)
+  const wordCount = prompt.trim().split(/\s+/).length;
+  if (
+    wordCount >= 2 &&
+    !/^(hi|hello|hey|namaste|good morning|good evening|good afternoon)\b/i.test(lower)
+  ) {
+    const kbHits = searchUniversalKnowledge(prompt, 3);
+    const topHit = kbHits[0];
+    if (topHit && topHit.score >= 0.12) {
+      const disclaimer = /medic|health|anatom|pharmac/i.test(topHit.entry.domain)
+        ? "\n\n> *Note: Educational health information only — not medical diagnosis or treatment.*"
+        : /law|legal/i.test(topHit.entry.domain)
+        ? "\n\n> *Note: Educational legal research only — not formal legal counsel.*"
+        : /finance|business|econ|account/i.test(topHit.entry.domain)
+        ? "\n\n> *Note: Educational financial analysis only — not licensed investment or tax advice.*"
+        : "";
+
+      const secondary = kbHits
+        .slice(1)
+        .filter((h) => h.score >= 0.1)
+        .map((h) => `- **${h.entry.title}** (${h.entry.domain}): ${h.entry.content.slice(0, 150)}...`);
+
+      const graph = buildKnowledgeGraph();
+      const linkedIds = graph.edges
+        .filter((e) => e.sourceId === topHit.entry.id || e.targetId === topHit.entry.id)
+        .slice(0, 2)
+        .map((e) => {
+          const otherId = e.sourceId === topHit.entry.id ? e.targetId : e.sourceId;
+          const node = graph.nodes.find((n) => n.id === otherId);
+          return node ? `${node.title} (${node.domain})` : null;
+        })
+        .filter((v): v is string => Boolean(v));
+
+      const sections = [
+        `**${topHit.entry.title}** (${topHit.entry.domain} · ${topHit.entry.verified ? "Verified" : "Unverified"} · v${topHit.entry.version})`,
+        "",
+        topHit.entry.content,
+        "",
+        `**Citation:** ${topHit.entry.citation}${topHit.entry.sourceUrl ? ` (${topHit.entry.sourceUrl})` : ""}`,
+      ];
+
+      if (secondary.length > 0) {
+        sections.push("", "**Related Knowledge:**", ...secondary);
+      }
+      if (linkedIds.length > 0) {
+        sections.push("", `**Connected Domains:** ${linkedIds.join(" · ")}`);
+      }
+
+      return {
+        kind: "utility",
+        content: sections.join("\n") + disclaimer,
+      };
+    }
   }
 
   // 4. Date / Time

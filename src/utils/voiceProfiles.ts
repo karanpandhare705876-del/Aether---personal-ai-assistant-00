@@ -5,15 +5,16 @@ import {
   VoiceSettingsState,
 } from "../types/aether";
 
-const VOICE_SETTINGS_KEY = "aether-voice-settings-v2";
+const VOICE_SETTINGS_KEY = "aether-voice-settings-v3";
+const LEGACY_VOICE_SETTINGS_KEY_V2 = "aether-voice-settings-v2";
 const LEGACY_VOICE_SETTINGS_KEY = "aether-voice-settings-v1";
 
 export interface VoiceIdentityMetadata {
   id: VoiceIdentityId;
-  name: "AETHER" | "AERIS" | "MIKASA" | "HINATA" | "ITACHI";
-  belongsTo: "AETHER" | "AERIS";
+  name: "MIKASA" | "HINATA" | "ITACHI";
+  belongsTo: "AETHER & AERIS";
   voiceType: "Female" | "Male";
-  authenticityType: "native" | "similar-style";
+  authenticityType: "similar-style";
   authenticityBadge: string;
   tagline: string;
   personality: string[];
@@ -23,56 +24,10 @@ export interface VoiceIdentityMetadata {
 }
 
 export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetadata> = {
-  aether: {
-    id: "aether",
-    name: "AETHER",
-    belongsTo: "AETHER",
-    voiceType: "Male",
-    authenticityType: "native",
-    authenticityBadge: "Native AETHER Voice",
-    tagline: "ATLAS — Deep, calm, mature, friendly & professional male voice",
-    personality: [
-      "Calm, mature, confident partner voice powered by AETHER",
-      "Logical systems clarity during deep reasoning and coding",
-      "Natural conversational English, Hindi, and Hinglish cadence",
-    ],
-    styleNotes: [
-      "Deep balanced male timbre with composed studio articulation",
-      "Zero robotic stiffness; natural pause cadence",
-      "Friendly and professional tone across all topics",
-    ],
-    sampleEn:
-      "I am AETHER. All reasoning engines, memory layers, and workspace tools are online — tell me what we are solving.",
-    sampleHi:
-      "मैं AETHER हूँ। सभी रीज़निंग इंजन, मेमोरी और वर्कस्पेस टूल्स तैयार हैं — बताइए आज हमें क्या बनाना है।",
-  },
-  aeris: {
-    id: "aeris",
-    name: "AERIS",
-    belongsTo: "AERIS",
-    voiceType: "Female",
-    authenticityType: "native",
-    authenticityBadge: "Native AERIS Voice",
-    tagline: "AIRA — Warm, elegant, calm & expressive mature female voice",
-    personality: [
-      "Warm, elegant, attentive companion voice powered by AETHER",
-      "Natural conversational cadence across Hinglish, Hindi, and English",
-      "Shares 100% of the unified AETHER Intelligence Core",
-    ],
-    styleNotes: [
-      "Mature expressive female voice with clear, natural inflection",
-      "Calm emotional pacing for everyday and deep discussions",
-      "Tuned for crisp two-way hands-free voice chat",
-    ],
-    sampleEn:
-      "Hey, I am AERIS — connected directly to AETHER. Speak freely in English or Hinglish, I am listening.",
-    sampleHi:
-      "नमस्ते, मैं AERIS हूँ, AETHER से जुड़ी आपकी साथी। आप हिंदी, हिंग्लिश या इंग्लिश में खुलकर बात कर सकते हैं।",
-  },
   mikasa: {
     id: "mikasa",
     name: "MIKASA",
-    belongsTo: "AERIS",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
     authenticityBadge: "Similar Style · Synthesized",
@@ -95,7 +50,7 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
   hinata: {
     id: "hinata",
     name: "HINATA",
-    belongsTo: "AERIS",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Female",
     authenticityType: "similar-style",
     authenticityBadge: "Similar Style · Synthesized",
@@ -118,7 +73,7 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
   itachi: {
     id: "itachi",
     name: "ITACHI",
-    belongsTo: "AETHER",
+    belongsTo: "AETHER & AERIS",
     voiceType: "Male",
     authenticityType: "similar-style",
     authenticityBadge: "Similar Style · Synthesized",
@@ -141,12 +96,10 @@ export const VOICE_IDENTITY_METADATA: Record<VoiceIdentityId, VoiceIdentityMetad
 };
 
 export function normalizeVoiceId(raw?: string | null): VoiceIdentityId {
-  if (raw === "aether") return "aether";
-  if (raw === "aeris") return "aeris";
-  if (raw === "mikasa") return "mikasa";
+  if (raw === "mikasa" || raw === "aeris") return "mikasa";
   if (raw === "hinata") return "hinata";
-  if (raw === "itachi") return "itachi";
-  return "aether";
+  if (raw === "itachi" || raw === "aether") return "itachi";
+  return "mikasa";
 }
 
 function sanitizeClientElevenLabsId(raw?: string | null): string {
@@ -155,40 +108,16 @@ function sanitizeClientElevenLabsId(raw?: string | null): string {
 }
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
-  activeVoice: "aether",
+  activeVoice: "mikasa",
   syncWithVisualMode: false,
   provider: "auto",
   muted: false,
   autoSpeakReplies: false,
   profiles: {
-    aether: {
-      id: "aether",
-      name: "AETHER",
-      belongsTo: "AETHER",
-      voiceType: "Male",
-      speed: 0.98,
-      pitch: 0.88,
-      volume: 1.0,
-      language: "auto",
-      emotion: "confident",
-      customElevenLabsVoiceId: "",
-    },
-    aeris: {
-      id: "aeris",
-      name: "AERIS",
-      belongsTo: "AERIS",
-      voiceType: "Female",
-      speed: 1.0,
-      pitch: 1.04,
-      volume: 1.0,
-      language: "auto",
-      emotion: "warm",
-      customElevenLabsVoiceId: "",
-    },
     mikasa: {
       id: "mikasa",
       name: "MIKASA",
-      belongsTo: "AERIS",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.99,
       pitch: 0.97,
@@ -200,7 +129,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     hinata: {
       id: "hinata",
       name: "HINATA",
-      belongsTo: "AERIS",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Female",
       speed: 0.96,
       pitch: 1.1,
@@ -212,7 +141,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
     itachi: {
       id: "itachi",
       name: "ITACHI",
-      belongsTo: "AETHER",
+      belongsTo: "AETHER & AERIS",
       voiceType: "Male",
       speed: 0.92,
       pitch: 0.84,
@@ -227,7 +156,10 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsState = {
 export function normalizeVoiceSettings(
   parsed?: Partial<VoiceSettingsState>
 ): VoiceSettingsState {
-  const rawProfiles = (parsed?.profiles ?? {}) as Record<string, Partial<VoiceProfileConfig> | undefined>;
+  const rawProfiles = (parsed?.profiles ?? {}) as Record<
+    string,
+    Partial<VoiceProfileConfig> | undefined
+  >;
   const buildProfile = (
     id: VoiceIdentityId,
     base: VoiceProfileConfig
@@ -250,8 +182,6 @@ export function normalizeVoiceSettings(
     muted: Boolean(parsed?.muted),
     autoSpeakReplies: Boolean(parsed?.autoSpeakReplies),
     profiles: {
-      aether: buildProfile("aether", DEFAULT_VOICE_SETTINGS.profiles.aether),
-      aeris: buildProfile("aeris", DEFAULT_VOICE_SETTINGS.profiles.aeris),
       mikasa: buildProfile("mikasa", DEFAULT_VOICE_SETTINGS.profiles.mikasa),
       hinata: buildProfile("hinata", DEFAULT_VOICE_SETTINGS.profiles.hinata),
       itachi: buildProfile("itachi", DEFAULT_VOICE_SETTINGS.profiles.itachi),
@@ -263,6 +193,7 @@ export function loadVoiceSettings(): VoiceSettingsState {
   try {
     const raw =
       localStorage.getItem(VOICE_SETTINGS_KEY) ||
+      localStorage.getItem(LEGACY_VOICE_SETTINGS_KEY_V2) ||
       localStorage.getItem(LEGACY_VOICE_SETTINGS_KEY);
     if (!raw) return DEFAULT_VOICE_SETTINGS;
     return normalizeVoiceSettings(JSON.parse(raw) as Partial<VoiceSettingsState>);
@@ -301,7 +232,10 @@ export async function hydrateVoiceSettingsFromServer(): Promise<VoiceSettingsSta
   try {
     const resp = await fetch("/api/voice/settings");
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { ok?: boolean; settings?: Partial<VoiceSettingsState> };
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      settings?: Partial<VoiceSettingsState>;
+    };
     if (!data.ok || !data.settings) return null;
     const normalized = normalizeVoiceSettings(data.settings);
     try {
@@ -351,5 +285,5 @@ export function getActiveVoiceProfile(
   overrideId?: VoiceIdentityId
 ): VoiceProfileConfig {
   const id = normalizeVoiceId(overrideId ?? settings.activeVoice);
-  return settings.profiles[id] ?? settings.profiles.aeris;
+  return settings.profiles[id] ?? settings.profiles.mikasa;
 }

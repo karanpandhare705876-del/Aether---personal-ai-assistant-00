@@ -347,6 +347,24 @@ export const DataControlCenterView: React.FC<DataControlCenterViewProps> = ({
                     <span>Export Safe Backup</span>
                   </button>
 
+                  <a
+                    href="/api/system/export-github.zip"
+                    download="aether-github-source.zip"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export GitHub Source ZIP</span>
+                  </a>
+
+                  <a
+                    href="/api/system/export-github.zip"
+                    download="aether-github-source.zip"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export GitHub Source ZIP</span>
+                  </a>
+
                   <label className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-black px-3.5 py-2 text-xs font-medium text-white hover:border-neutral-600 cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     <span>Restore Backup</span>

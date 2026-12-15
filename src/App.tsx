@@ -126,6 +126,8 @@ export default function App() {
   );
   const [floatingOpen, setFloatingOpen] = useState(false);
   const [chatbotSidebarOpen, setChatbotSidebarOpen] = useState(false);
+  const [chatbotSearchTick, setChatbotSearchTick] = useState(0);
+  const [dashboardSettingsOpen, setDashboardSettingsOpen] = useState(false);
   const [speechAmplitude, setSpeechAmplitude] = useState(0);
   const [activity, setActivity] = useState<AetherActivityState>("idle");
   const [memoryPrefs, setMemoryPrefs] = useState<AetherMemoryPreferences>(() =>
@@ -272,6 +274,9 @@ export default function App() {
           );
         }
       } else {
+        setDashboardSettingsOpen(false);
+        setFloatingOpen(false);
+        setChatbotSidebarOpen(false);
         setActivePage(page);
         if (page === "chatbot") {
           setWorkspaceTab(targetTab);
@@ -427,9 +432,7 @@ export default function App() {
     saveVoiceSettings(next);
     if (next.syncWithVisualMode) {
       const nextComp: AssistantCompanionId =
-        next.activeVoice === "aether" || next.activeVoice === "itachi"
-          ? "aether"
-          : "aeris";
+        next.activeVoice === "itachi" ? "aether" : "aeris";
       setActiveCompanion(nextComp);
       setCoreMode(nextComp === "aeris" ? "hologram" : "core");
     }
@@ -442,9 +445,14 @@ export default function App() {
         nextMode === "hologram" ? "aeris" : "aether";
       setActiveCompanion(nextComp);
       if (voiceSettings.syncWithVisualMode) {
-        const syncedVoice = nextMode === "hologram" ? "aeris" : "aether";
+        const syncedVoice: VoiceSettingsState["activeVoice"] =
+          nextMode === "hologram"
+            ? voiceSettings.activeVoice === "hinata"
+              ? "hinata"
+              : "mikasa"
+            : "itachi";
         if (voiceSettings.activeVoice !== syncedVoice) {
-          const updated = { ...voiceSettings, activeVoice: syncedVoice as VoiceSettingsState["activeVoice"] };
+          const updated = { ...voiceSettings, activeVoice: syncedVoice };
           setVoiceSettings(updated);
           saveVoiceSettings(updated);
         }
@@ -459,9 +467,14 @@ export default function App() {
       const nextMode: CoreVisualMode = companion === "aeris" ? "hologram" : "core";
       setCoreMode(nextMode);
       if (voiceSettings.syncWithVisualMode) {
-        const syncedVoice = companion === "aeris" ? "aeris" : "aether";
+        const syncedVoice: VoiceSettingsState["activeVoice"] =
+          companion === "aeris"
+            ? voiceSettings.activeVoice === "hinata"
+              ? "hinata"
+              : "mikasa"
+            : "itachi";
         if (voiceSettings.activeVoice !== syncedVoice) {
-          const updated = { ...voiceSettings, activeVoice: syncedVoice as VoiceSettingsState["activeVoice"] };
+          const updated = { ...voiceSettings, activeVoice: syncedVoice };
           setVoiceSettings(updated);
           saveVoiceSettings(updated);
         }
@@ -1327,8 +1340,50 @@ export default function App() {
     setActiveConversationId(fresh.id);
   };
 
+  const handleTogglePinConversation = (id: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c))
+    );
+  };
+
+  const handleToggleArchiveConversation = (id: string) => {
+    setConversations((prev) => {
+      let nextArchivedState = false;
+      const next = prev.map((c) => {
+        if (c.id !== id) return c;
+        nextArchivedState = !c.archived;
+        return { ...c, archived: nextArchivedState, pinned: nextArchivedState ? false : c.pinned };
+      });
+      if (id === activeConversationId && nextArchivedState) {
+        const firstVisible = next.find((c) => !c.archived && c.id !== id);
+        if (firstVisible) {
+          setActiveConversationId(firstVisible.id);
+        } else {
+          const fresh = createEmptyConversation();
+          setActiveConversationId(fresh.id);
+          return [fresh, ...next];
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleLockConversation = (id: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, locked: !c.locked } : c))
+    );
+  };
+
+  const handleAssignConversationProject = (id: string, projectId?: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, projectId, updatedAt: Date.now() } : c))
+    );
+  };
+
   const handleDeleteConversation = (id: string) => {
     setConversations((prev) => {
+      const target = prev.find((c) => c.id === id);
+      if (target?.locked) return prev;
       const next = prev.filter((c) => c.id !== id);
       if (next.length === 0) {
         const fresh = createEmptyConversation();
@@ -1336,16 +1391,24 @@ export default function App() {
         return [fresh];
       }
       if (id === activeConversationId) {
-        setActiveConversationId(next[0].id);
+        const firstActive = next.find((c) => !c.archived) ?? next[0];
+        setActiveConversationId(firstActive.id);
       }
       return next;
     });
   };
 
   const handleClearAllConversations = () => {
-    const fresh = createEmptyConversation();
-    setConversations([fresh]);
-    setActiveConversationId(fresh.id);
+    setConversations((prev) => {
+      const lockedOnly = prev.filter((c) => c.locked);
+      if (lockedOnly.length > 0) {
+        setActiveConversationId(lockedOnly[0].id);
+        return lockedOnly;
+      }
+      const fresh = createEmptyConversation();
+      setActiveConversationId(fresh.id);
+      return [fresh];
+    });
   };
 
   const handleFloatingQuickAsk = useCallback(
@@ -1451,7 +1514,7 @@ export default function App() {
   return (
     <div
       className={
-        activePage === "dashboard"
+        activePage === "dashboard" || activePage === "voice"
           ? "flex h-[100dvh] flex-col overflow-hidden bg-black text-neutral-100"
           : "min-h-screen bg-black text-neutral-100"
       }
@@ -1459,6 +1522,8 @@ export default function App() {
       <TopBar
         activePage={activePage}
         coreMode={coreMode}
+        workspaceTab={workspaceTab}
+        onSelectWorkspaceTab={(tab) => navigateTo("chatbot", tab)}
         onNavigate={navigateTo}
         onBack={handleBackToMain}
         onToggleIdentity={() =>
@@ -1469,6 +1534,20 @@ export default function App() {
             ? () => setChatbotSidebarOpen((v) => !v)
             : undefined
         }
+        sidebarOpen={chatbotSidebarOpen}
+        onToggleChatbotSearch={
+          activePage === "chatbot"
+            ? () => {
+                setChatbotSidebarOpen(false);
+                setChatbotSearchTick((t) => t + 1);
+              }
+            : undefined
+        }
+        onOpenDashboardSettings={
+          activePage === "dashboard"
+            ? () => setDashboardSettingsOpen(true)
+            : undefined
+        }
       />
 
       {activePage === "dashboard" && (
@@ -1477,33 +1556,50 @@ export default function App() {
             mode={coreMode}
             onModeChange={handleCoreModeChange}
             onOpenChatbot={() => navigateTo("chatbot", "chat")}
+            onOpenWorkspaceTab={(tab) => navigateTo("chatbot", tab)}
+            onOpenVoiceSettings={() => navigateTo("voice")}
+            settingsOpen={dashboardSettingsOpen}
+            onSettingsOpenChange={setDashboardSettingsOpen}
             activity={activity}
+            onActivityChange={setActivity}
             speechAmplitude={speechAmplitude}
+            onSpeechAmplitude={setSpeechAmplitude}
             aerisState={aerisState}
             onUpdateAerisState={setAerisState}
+            onAerisVoiceCommand={handleAerisVoiceCommand}
             onAppVoiceCommand={handleAppVoiceCommand}
+            voiceSettings={voiceSettings}
+            onUpdateVoiceSettings={handleUpdateVoiceSettings}
+            onQuickAsk={handleFloatingQuickAsk}
           />
         </main>
       )}
 
       {activePage === "voice" && (
-        <Suspense fallback={<PageLoader />}>
-          <VoiceSettingsView
-            settings={voiceSettings}
-            onUpdateSettings={handleUpdateVoiceSettings}
-            onAmplitudeChange={setSpeechAmplitude}
-            onActivityChange={(busy) => setActivity(busy)}
-            onOpenIntegrations={() => navigateTo("chatbot", "integrations")}
-          />
-        </Suspense>
+        <main
+          style={{ WebkitOverflowScrolling: "touch" }}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y scroll-smooth pb-[calc(1.5rem+env(safe-area-inset-bottom))]"
+        >
+          <Suspense fallback={<PageLoader />}>
+            <VoiceSettingsView
+              settings={voiceSettings}
+              onUpdateSettings={handleUpdateVoiceSettings}
+              onAmplitudeChange={setSpeechAmplitude}
+              onActivityChange={(busy) => setActivity(busy)}
+              onOpenIntegrations={() => navigateTo("chatbot", "integrations")}
+            />
+          </Suspense>
+        </main>
       )}
 
       {activePage === "chatbot" && (
         <MainChatbot
           workspaceTab={workspaceTab}
           onWorkspaceTabChange={handleWorkspaceTabChange}
+          onBack={handleBackToMain}
           sidebarOpen={chatbotSidebarOpen}
           onSetSidebarOpen={setChatbotSidebarOpen}
+          searchTriggerTick={chatbotSearchTick}
           conversations={conversations}
           activeConversationId={activeConversation.id}
           memoryPrefs={memoryPrefs}
@@ -1539,6 +1635,10 @@ export default function App() {
               prev.map((c) => (c.id === id ? { ...c, title } : c))
             )
           }
+          onTogglePinConversation={handleTogglePinConversation}
+          onToggleArchiveConversation={handleToggleArchiveConversation}
+          onToggleLockConversation={handleToggleLockConversation}
+          onAssignConversationProject={handleAssignConversationProject}
           onDeleteConversation={handleDeleteConversation}
           onClearAllConversations={handleClearAllConversations}
           onSendMessage={(text, attachments, opts) =>

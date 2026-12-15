@@ -6,46 +6,18 @@ import {
   Loader2,
   KeyRound,
   Unplug,
-  RefreshCw,
   Power,
-  ScrollText,
+  Search,
   TrendingUp,
-  Trash2,
 } from "lucide-react";
 import {
-  IntegrationCategory,
   IntegrationItem,
   IntegrationProviderId,
-  PluginLogEntry,
 } from "../types/aether";
 
 interface IntegrationsViewProps {
   onStatusChanged?: () => void;
 }
-
-const PROVIDER_DESCRIPTIONS: Record<IntegrationProviderId, string> = {
-  gemini: "Server-managed Google AI secret (GEMINI_API_KEY env) used automatically for core chat and reasoning.",
-  openai: "Connect OpenAI for GPT chat, DALL-E images, Whisper transcription, and OpenAI neural voice.",
-  anthropic: "Connect Anthropic Claude API for deep reasoning, analysis, and long-context conversation.",
-  openrouter: "Unified gateway to multiple commercial and open-source AI models.",
-  groq: "Ultra-fast inference endpoint for Llama, Mixtral, and open models.",
-  mistral: "Mistral AI chat and reasoning API endpoint.",
-  deepseek: "DeepSeek Chat & Reasoner API endpoint.",
-  ollama: "Connect local Ollama runtime (http://127.0.0.1:11434) with no API key required.",
-  opensource_llm: "Connect any OpenAI-compatible self-hosted or open-source LLM HTTPS URL.",
-  elevenlabs: "Connect ElevenLabs for multilingual AERIS (MIKASA, HINATA & ITACHI) neural voice synthesis.",
-  binance: "Read-only market ticker & spot balances via HMAC-SHA256 (withdrawals never enabled).",
-  coinex: "Read-only CoinEx market ticker & account status verification.",
-  github: "Connect GitHub Personal Access Token for repository lookups and read-only workflows.",
-  gitlab: "Connect GitLab Personal Access Token for repository lookups.",
-  replit: "Connect external HTTPS cloud container token for automation webhooks.",
-  tavily_search: "Connect Tavily Search API for live deep web research citations.",
-  brave_search: "Connect Brave Search API for fast real-time internet retrieval.",
-  google_calendar: "Connect Google Calendar OAuth token (read-only by default).",
-  gmail_api: "Connect Gmail OAuth token for reading/drafting emails with permission gates.",
-  todoist_tasks: "Sync tasks with Todoist API token.",
-  custom_api: "Connect any external HTTPS REST service with Bearer token authentication.",
-};
 
 interface ExchangeSummaryData {
   exchange: "binance" | "coinex";
@@ -61,12 +33,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   onStatusChanged,
 }) => {
   const [items, setItems] = useState<IntegrationItem[]>([]);
-  const [logs, setLogs] = useState<PluginLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<"plugins" | "logs">("plugins");
-  const [categoryFilter, setCategoryFilter] = useState<
-    "all" | "connected" | "available" | IntegrationCategory
-  >("all");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const [editingId, setEditingId] = useState<IntegrationProviderId | null>(null);
   const [testingId, setTestingId] = useState<IntegrationProviderId | null>(null);
@@ -85,17 +53,10 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [intResp, logResp] = await Promise.all([
-        fetch("/api/integrations"),
-        fetch("/api/plugins/logs"),
-      ]);
+      const intResp = await fetch("/api/integrations");
       if (intResp.ok) {
         const data = (await intResp.json()) as { integrations?: IntegrationItem[] };
         setItems(data.integrations ?? []);
-      }
-      if (logResp.ok) {
-        const logData = (await logResp.json()) as { logs?: PluginLogEntry[] };
-        setLogs(logData.logs ?? []);
       }
     } finally {
       setLoading(false);
@@ -107,13 +68,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   }, [loadAll]);
 
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
-      if (categoryFilter === "all") return true;
-      if (categoryFilter === "connected") return item.connected;
-      if (categoryFilter === "available") return !item.connected;
-      return item.category === categoryFilter;
-    });
-  }, [items, categoryFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+    );
+  }, [items, searchQuery]);
+
+  const showExchangeInspector = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      "binance".includes(q) ||
+      "coinex".includes(q) ||
+      "market".includes(q) ||
+      "balance".includes(q) ||
+      "exchange".includes(q)
+    );
+  }, [searchQuery]);
 
   const openConnectForm = (item: IntegrationItem) => {
     setEditingId(item.id);
@@ -240,25 +215,6 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   };
 
-  const handlePermissionToggle = async (
-    item: IntegrationItem,
-    perm: keyof IntegrationItem["permissions"]
-  ) => {
-    const nextPerms = {
-      ...item.permissions,
-      [perm]: !item.permissions[perm],
-    };
-    const resp = await fetch("/api/integrations/permissions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: item.id, permissions: nextPerms }),
-    });
-    if (resp.ok) {
-      await loadAll();
-      onStatusChanged?.();
-    }
-  };
-
   const handleFetchExchangeSummary = async (exchange: "binance" | "coinex") => {
     setExchangeLoading(true);
     setFeedback(null);
@@ -282,59 +238,25 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   };
 
-  const handleClearLogs = async () => {
-    await fetch("/api/plugins/logs", { method: "DELETE" });
-    setLogs([]);
-  };
-
   return (
     <div className="flex flex-1 flex-col overflow-y-auto bg-black p-4 sm:p-8 text-neutral-100">
-      <div className="mx-auto w-full max-w-5xl space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-xl font-semibold text-white">
-              Plugins & Integrations Ecosystem
-            </h1>
-            <p className="mt-1 text-xs sm:text-sm text-neutral-400">
-              AES-256-GCM encrypted server vault, permission controls, live connection checks, and redacted audit logs.
-            </p>
-          </div>
+      <div className="mx-auto w-full max-w-5xl space-y-4">
+        <h1 className="font-display text-xl font-semibold text-white">
+          Plugins &amp; Integrations Ecosystem
+        </h1>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-xl border border-neutral-800 bg-[#0d0d0f] p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveTab("plugins")}
-                className={`min-h-[36px] rounded-lg px-3 py-1 font-medium cursor-pointer ${
-                  activeTab === "plugins"
-                    ? "bg-white text-black"
-                    : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                Plugins ({items.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("logs")}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1 font-medium cursor-pointer ${
-                  activeTab === "logs"
-                    ? "bg-white text-black"
-                    : "text-neutral-400 hover:text-white"
-                }`}
-              >
-                <ScrollText className="h-3.5 w-3.5" />
-                <span>Logs ({logs.length})</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void loadAll()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-800 bg-[#0d0d0f] px-3 py-1.5 text-xs text-neutral-200 hover:border-neutral-700 cursor-pointer"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
+        {/* Sticky Search Bar (matches chatbot search bar design) */}
+        <div className="sticky top-0 z-10 -mx-1 bg-black/95 px-1 py-1.5 backdrop-blur-sm">
+          <div className="flex items-center gap-2 rounded-xl border border-neutral-800 bg-black px-3 py-2 focus-within:border-neutral-600 transition-colors">
+            <Search className="h-3.5 w-3.5 text-neutral-500 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search..."
+              aria-label="Search..."
+              className="w-full bg-transparent text-xs text-white placeholder:text-neutral-500 focus:outline-none"
+            />
           </div>
         </div>
 
@@ -355,271 +277,153 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           </div>
         )}
 
-        {activeTab === "logs" ? (
-          <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-semibold text-white">
-                Redacted Plugin Activity Logs
+        {/* Read-Only Crypto Exchange Summary Panel */}
+        {showExchangeInspector && (
+          <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-sm sm:text-base font-semibold text-white flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 shrink-0" />
+                <span>Read-Only Market &amp; Balance Inspector (Binance / CoinEx)</span>
               </h2>
-              {logs.length > 0 && (
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={exchangeSymbol}
+                  onChange={(e) => setExchangeSymbol(e.target.value.toUpperCase())}
+                  placeholder="BTCUSDT"
+                  className="w-28 min-h-[38px] rounded-xl border border-neutral-800 bg-black px-2.5 py-1.5 text-xs font-mono text-white focus:border-neutral-600 focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => void handleClearLogs()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-neutral-800 bg-black px-2.5 py-1.5 text-xs text-neutral-300 hover:text-white cursor-pointer"
+                  disabled={exchangeLoading}
+                  onClick={() => void handleFetchExchangeSummary("binance")}
+                  className="min-h-[38px] rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Clear</span>
+                  Binance Read
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={exchangeLoading}
+                  onClick={() => void handleFetchExchangeSummary("coinex")}
+                  className="min-h-[38px] rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 disabled:opacity-40 cursor-pointer"
+                >
+                  CoinEx Read
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
-              {logs.length === 0 ? (
-                <p className="text-xs text-neutral-500 py-6 text-center">
-                  No plugin activity logged yet.
-                </p>
-              ) : (
-                logs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="rounded-xl border border-neutral-800 bg-black px-3.5 py-2.5 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-white">
-                        [{log.providerId}] {log.action}
-                      </span>
-                      <span className="flex items-center gap-2 text-[11px]">
-                        {log.latencyMs !== undefined && (
-                          <span className="text-neutral-500">{log.latencyMs}ms</span>
-                        )}
+            {exchangeSummary && (
+              <div className="rounded-xl border border-neutral-800 bg-black p-3.5 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-white uppercase">
+                    {exchangeSummary.exchange} · {exchangeSummary.symbol} (READ-ONLY)
+                  </span>
+                  {exchangeSummary.price && (
+                    <span className="font-mono text-white">
+                      ${exchangeSummary.price}{" "}
+                      {exchangeSummary.priceChangePercent && (
                         <span
                           className={
-                            log.status === "ok"
+                            Number(exchangeSummary.priceChangePercent) >= 0
                               ? "text-emerald-400"
-                              : log.status === "blocked"
-                              ? "text-amber-400"
                               : "text-rose-400"
                           }
                         >
-                          {log.status.toUpperCase()}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="text-neutral-400">{log.message}</div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-        ) : (
-          <>
-            {/* Category & Status Filter Bar */}
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "connected", label: "Connected" },
-                  { id: "available", label: "Available" },
-                  { id: "ai", label: "AI Models" },
-                  { id: "voice", label: "Voice" },
-                  { id: "exchange", label: "Exchanges" },
-                  { id: "developer", label: "Developer" },
-                  { id: "research", label: "Research" },
-                  { id: "productivity", label: "Productivity" },
-                ] as const
-              ).map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat.id)}
-                  className={`min-h-[36px] rounded-xl border px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
-                    categoryFilter === cat.id
-                      ? "border-white bg-white text-black"
-                      : "border-neutral-800 bg-[#0d0d0f] text-neutral-300 hover:border-neutral-700"
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Read-Only Crypto Exchange Summary Panel */}
-            {(categoryFilter === "all" || categoryFilter === "exchange") && (
-              <section className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-4 sm:p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-sm sm:text-base font-semibold text-white flex items-center gap-2">
-                      <TrendingUp className="h-4 w-4" />
-                      <span>Read-Only Market & Balance Inspector (Binance / CoinEx)</span>
-                    </h2>
-                    <p className="text-[11px] text-neutral-400 mt-0.5">
-                      Strict read-only mode: trade execution and withdrawal requests are blocked by default.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={exchangeSymbol}
-                      onChange={(e) => setExchangeSymbol(e.target.value.toUpperCase())}
-                      placeholder="BTCUSDT"
-                      className="w-28 min-h-[38px] rounded-xl border border-neutral-800 bg-black px-2.5 py-1.5 text-xs font-mono text-white focus:border-neutral-600 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={exchangeLoading}
-                      onClick={() => void handleFetchExchangeSummary("binance")}
-                      className="min-h-[38px] rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-40 cursor-pointer"
-                    >
-                      Binance Read
-                    </button>
-                    <button
-                      type="button"
-                      disabled={exchangeLoading}
-                      onClick={() => void handleFetchExchangeSummary("coinex")}
-                      className="min-h-[38px] rounded-xl border border-neutral-700 bg-black px-3 py-1.5 text-xs font-medium text-white hover:border-neutral-500 disabled:opacity-40 cursor-pointer"
-                    >
-                      CoinEx Read
-                    </button>
-                  </div>
-                </div>
-
-                {exchangeSummary && (
-                  <div className="rounded-xl border border-neutral-800 bg-black p-3.5 text-xs space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-white uppercase">
-                        {exchangeSummary.exchange} · {exchangeSummary.symbol} (READ-ONLY)
-                      </span>
-                      {exchangeSummary.price && (
-                        <span className="font-mono text-white">
-                          ${exchangeSummary.price}{" "}
-                          {exchangeSummary.priceChangePercent && (
-                            <span
-                              className={
-                                Number(exchangeSummary.priceChangePercent) >= 0
-                                  ? "text-emerald-400"
-                                  : "text-rose-400"
-                              }
-                            >
-                              ({exchangeSummary.priceChangePercent}%)
-                            </span>
-                          )}
+                          ({exchangeSummary.priceChangePercent}%)
                         </span>
                       )}
-                    </div>
-                    {exchangeSummary.balances && exchangeSummary.balances.length > 0 && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                        {exchangeSummary.balances.map((b) => (
-                          <div
-                            key={b.asset}
-                            className="rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 font-mono text-[11px]"
-                          >
-                            <span className="text-white font-semibold">{b.asset}:</span>{" "}
-                            <span className="text-neutral-300">{b.free}</span>
-                          </div>
-                        ))}
+                    </span>
+                  )}
+                </div>
+                {exchangeSummary.balances && exchangeSummary.balances.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                    {exchangeSummary.balances.map((b) => (
+                      <div
+                        key={b.asset}
+                        className="rounded-lg border border-neutral-800 bg-[#0d0d0f] px-2.5 py-1.5 font-mono text-[11px]"
+                      >
+                        <span className="text-white font-semibold">{b.asset}:</span>{" "}
+                        <span className="text-neutral-300">{b.free}</span>
                       </div>
-                    )}
-                    {exchangeSummary.warning && (
-                      <div className="text-[11px] text-neutral-400">{exchangeSummary.warning}</div>
-                    )}
+                    ))}
                   </div>
                 )}
-              </section>
-            )}
-
-            {loading ? (
-              <div className="flex items-center gap-2 py-8 text-sm text-neutral-400">
-                <Loader2 className="h-4 w-4 animate-spin text-white" />
-                <span>Loading plugins...</span>
+                {exchangeSummary.warning && (
+                  <div className="text-[11px] text-neutral-400">{exchangeSummary.warning}</div>
+                )}
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredItems.map((item) => {
-                  const isEditing = editingId === item.id;
-                  const isTesting = testingId === item.id;
-                  const isBusy = busyId === item.id;
+            )}
+          </section>
+        )}
 
-                  return (
-                    <div
-                      key={item.id}
-                      className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4 flex flex-col justify-between"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <Plug className="h-4 w-4 text-neutral-300 shrink-0" />
-                              <h2 className="font-display text-base font-semibold text-white">
-                                {item.name}
-                              </h2>
-                            </div>
-                            <p className="mt-1 text-xs text-neutral-400">
-                              {PROVIDER_DESCRIPTIONS[item.id]}
-                            </p>
-                          </div>
+        {loading ? (
+          <div className="flex items-center gap-2 py-8 text-sm text-neutral-400">
+            <Loader2 className="h-4 w-4 animate-spin text-white" />
+            <span>Loading plugins...</span>
+          </div>
+        ) : filteredItems.length === 0 ? (
+          <div className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-8 text-center text-xs text-neutral-400">
+            No matching plugins found.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredItems.map((item) => {
+              const isEditing = editingId === item.id;
+              const isTesting = testingId === item.id;
+              const isBusy = busyId === item.id;
 
-                          <span
-                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
-                              item.connected
-                                ? item.enabled
-                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                                  : "border-amber-500/30 bg-amber-500/10 text-amber-300"
-                                : "border-neutral-800 bg-black text-neutral-500"
-                            }`}
-                          >
-                            {item.connected
-                              ? item.enabled
-                                ? "Connected"
-                                : "Disabled"
-                              : "Available"}
-                          </span>
-                        </div>
-
-                        {item.maskedKey && (
-                          <div className="rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs font-mono text-neutral-300">
-                            Key: {item.maskedKey}
-                            {item.endpointUrl ? ` · ${item.endpointUrl}` : ""}
-                          </div>
-                        )}
-
-                        {item.lastTestMessage && (
-                          <div
-                            className={`text-[11px] ${
-                              item.lastTestStatus === "ok"
-                                ? "text-emerald-400"
-                                : "text-rose-400"
-                            }`}
-                          >
-                            Last check: {item.lastTestMessage}
-                            {item.lastLatencyMs !== undefined ? ` (${item.lastLatencyMs}ms)` : ""}
-                          </div>
-                        )}
-
-                        {/* Granular Permission Controls */}
-                        <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-neutral-300">
-                          {(
-                            [
-                              { key: "readData", label: "Read" },
-                              { key: "generateContent", label: "Generate" },
-                              { key: "executeActions", label: "Execute" },
-                            ] as const
-                          ).map((p) => (
-                            <label
-                              key={p.key}
-                              className="inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={item.permissions[p.key]}
-                                onChange={() => void handlePermissionToggle(item, p.key)}
-                                className="accent-white"
-                              />
-                              <span>{p.label}</span>
-                            </label>
-                          ))}
-                        </div>
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-neutral-800 bg-[#0d0d0f] p-5 space-y-4 flex flex-col justify-between"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Plug className="h-4 w-4 text-neutral-300 shrink-0" />
+                        <h2 className="font-display text-base font-semibold text-white">
+                          {item.name}
+                        </h2>
                       </div>
+
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap border ${
+                          item.connected
+                            ? item.enabled
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                              : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                            : "border-neutral-800 bg-black text-neutral-500"
+                        }`}
+                      >
+                        {item.connected
+                          ? item.enabled
+                            ? "Connected"
+                            : "Disabled"
+                          : "Available"}
+                      </span>
+                    </div>
+
+                    {item.maskedKey && (
+                      <div className="rounded-xl border border-neutral-800 bg-black px-3 py-2 text-xs font-mono text-neutral-300">
+                        Key: {item.maskedKey}
+                        {item.endpointUrl ? ` · ${item.endpointUrl}` : ""}
+                      </div>
+                    )}
+
+                    {item.lastTestMessage && (
+                      <div
+                        className={`text-[11px] ${
+                          item.lastTestStatus === "ok"
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        Last check: {item.lastTestMessage}
+                        {item.lastLatencyMs !== undefined ? ` (${item.lastLatencyMs}ms)` : ""}
+                      </div>
+                    )}
+                  </div>
 
                       {isEditing && !item.managedByServer && (
                         <form
@@ -763,9 +567,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   );
                 })}
               </div>
-            )}
-          </>
-        )}
+          )}
       </div>
     </div>
   );

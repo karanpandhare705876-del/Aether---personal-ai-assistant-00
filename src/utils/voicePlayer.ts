@@ -21,8 +21,6 @@ interface PlayOptions {
 }
 
 const CHARACTER_CLAUSE_PAUSE_MS: Record<VoiceIdentityId, number> = {
-  aether: 145,
-  aeris: 130,
   mikasa: 155,
   hinata: 175,
   itachi: 220,
